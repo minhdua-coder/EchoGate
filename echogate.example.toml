@@ -1,0 +1,13 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+
+# Mỗi route là một dịch vụ phía sau. Ứng dụng đổi địa chỉ
+#   https://httpbin.org/get   thành   http://127.0.0.1:8080/httpbin/get
+[routes.httpbin]
+upstream = "https://httpbin.org"
+
+[routes.github]
+upstream = "https://api.github.com"
+connect_timeout = 10   # giây, mặc định 10
+read_timeout = 300     # giây chờ giữa hai lần nhận dữ liệu, mặc định 300
