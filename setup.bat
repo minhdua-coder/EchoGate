@@ -37,9 +37,17 @@ if not errorlevel 1 goto install
 if errorlevel 1 goto failed
 
 :install
+rem .venv khong doc pip.ini nam canh Python goc, noi may cong ty hay khai bao kho noi bo.
+if exist .venv\pip.ini goto install_packages
+"%VENV_PY%" -c "import os, shutil, sys; p = os.path.join(sys.base_prefix, 'pip.ini'); os.path.exists(p) and shutil.copyfile(p, os.path.join(sys.prefix, 'pip.ini'))"
+
+:install_packages
 echo [2/4] Kiem tra va cai thu vien con thieu
-"%VENV_PY%" -m pip install --disable-pip-version-check -e .
+rem Chi cai thu vien, khong dong goi EchoGate: run.bat chay thang tu src nen khong can hatchling.
+"%VENV_PY%" -c "import tomllib; print(*tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'], sep='\n')" > .venv\requirements.txt
 if errorlevel 1 goto failed
+"%VENV_PY%" -m pip install --disable-pip-version-check -r .venv\requirements.txt
+if errorlevel 1 goto install_failed
 
 echo [3/4] Kiem tra xung dot giua cac thu vien
 "%VENV_PY%" -m pip check
@@ -56,6 +64,25 @@ echo.
 echo Cai dat xong. Sua echogate.toml neu can, roi chay run.bat.
 pause
 exit /b 0
+
+:install_failed
+echo.
+echo [LOI] pip khong cai duoc thu vien. Dang hoi thu kho thu vien de tim ly do...
+"%VENV_PY%" -m pip download -vv --retries 0 --timeout 10 --no-deps --disable-pip-version-check -d .venv\pip-test fastapi > .venv\pip-test.log 2>&1
+if errorlevel 1 goto index_failed
+echo       Van tai duoc fastapi, vay loi nam o thu vien neu ten o tren.
+goto failed
+
+:index_failed
+findstr /C:"Looking in" /C:"Fetched page" /C:"Could not fetch URL" /C:"Ignoring indexes" /C:"connection broken" .venv\pip-test.log
+echo.
+echo       pip khong lay duoc goi nao tu kho thu vien, ke ca fastapi.
+echo       - 403 hoac 407: mang hoac proxy dang chan. 404: kho khong co goi nay.
+echo       - Co dong "Fetched page": nhan duoc trang web nhung khong co goi, thuong la trang chan.
+echo       - May cong ty thuong phai dung kho noi bo. Hoi IT dia chi kho PyPI noi bo, roi chay:
+echo           .venv\Scripts\python -m pip config --site set global.index-url DIA_CHI_KHO
+echo         sau do chay lai setup.bat.
+echo       Chi tiet nam trong .venv\pip-test.log
 
 :failed
 echo.

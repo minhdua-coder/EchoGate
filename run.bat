@@ -6,6 +6,7 @@ cd /d "%~dp0"
 set "VENV_PY=.venv\Scripts\python.exe"
 rem De chu tieng Viet khong bi loi khi ghi ra file, vi du: run.bat > log.txt
 set "PYTHONUTF8=1"
+set "PYTHONPATH=%CD%\src"
 
 if exist "%VENV_PY%" goto start
 echo [LOI] Chua co moi truong ao .venv. Hay chay setup.bat truoc.

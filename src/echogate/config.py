@@ -46,7 +46,7 @@ class Route:
         if self.upstream == "litellm":
             if importlib.util.find_spec("litellm") is None:
                 raise ConfigError(
-                    f'route {self.name}: chưa cài LiteLLM, hãy chạy: pip install -e ".[litellm]"'
+                    f'route {self.name}: chưa cài LiteLLM, hãy chạy: pip install "litellm<2"'
                 )
             object.__setattr__(self, "upstream", LITELLM_URL)
             object.__setattr__(self, "llm", True)

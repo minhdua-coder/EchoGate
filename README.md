@@ -136,7 +136,7 @@ Dùng được cả khoá API lẫn Entra ID, cả địa chỉ cũ `/openai/dep
 
 Input gốc được lưu **không che** trong `echogate-cache.db`, 7 ngày kể từ lần gọi gần nhất. Khoá API không nằm trong đó. Đặt `cache = false` cho route thì input gốc không được lưu, và không copy hay sửa được.
 
-**LiteLLM:** nếu cần một địa chỉ kiểu OpenAI cho nhiều nhà cung cấp, chạy `uv sync --extra litellm` (Windows: `.venv\Scripts\python -m pip install -e ".[litellm]"`) rồi khai báo `upstream = "litellm"`. Route này nhận `POST /v1/chat/completions` với `model` theo cách đặt tên của LiteLLM, ví dụ `azure_ai/<deployment>`. Khoá lấy từ `Authorization` của ứng dụng, không có thì lấy từ biến môi trường của cổng; địa chỉ Foundry đặt ở `AZURE_AI_API_BASE`.
+**LiteLLM:** nếu cần một địa chỉ kiểu OpenAI cho nhiều nhà cung cấp, chạy `uv sync --extra litellm` (Windows: `.venv\Scripts\python -m pip install "litellm<2"`) rồi khai báo `upstream = "litellm"`. Route này nhận `POST /v1/chat/completions` với `model` theo cách đặt tên của LiteLLM, ví dụ `azure_ai/<deployment>`. Khoá lấy từ `Authorization` của ứng dụng, không có thì lấy từ biến môi trường của cổng; địa chỉ Foundry đặt ở `AZURE_AI_API_BASE`.
 
 ## Giới hạn
 
