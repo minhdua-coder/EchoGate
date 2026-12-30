@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>EchoGate</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230f766e'/%3E%3Cpath d='M4 8h8M9 5l3 3-3 3' stroke='white' stroke-width='1.6' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>EchoGate</h1>
+  <p id="offline" role="alert" hidden>Mất kết nối với cổng, đang thử lại…</p>
+</header>
+
+<main>
+  <section id="cache" aria-labelledby="cache-title">
+    <div class="line">
+      <div>
+        <h2 id="cache-title">Cache</h2>
+        <p id="cache-size" class="muted">Đang tải…</p>
+      </div>
+      <button id="clear" type="button">Xoá cache</button>
+      <button id="cache-all" class="switch" type="button" role="switch" aria-checked="false" aria-label="Cache cho tất cả" disabled></button>
+    </div>
+    <ul id="routes"></ul>
+  </section>
+
+  <dl id="stats" aria-label="24 giờ qua" hidden>
+    <div><dt>24 giờ qua</dt><dd id="s-total"></dd><dd id="s-failed" class="muted"></dd></div>
+    <div><dt>Trúng cache</dt><dd id="s-rate"></dd><dd id="s-hits" class="muted"></dd></div>
+    <div><dt>Độ trễ dịch vụ</dt><dd id="s-upstream"></dd><dd id="s-hit-ms" class="muted"></dd></div>
+  </dl>
+
+  <section aria-label="Log">
+    <form id="filters" role="search">
+      <input id="q" type="search" placeholder="Tìm trong đường dẫn, header, nội dung…" aria-label="Tìm log" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <select id="route" aria-label="Dịch vụ"><option value="">Mọi dịch vụ</option></select>
+      <select id="cache-state" aria-label="Trạng thái cache">
+        <option value="">Mọi kiểu cache</option>
+        <option value="hit">Từ cache (hit)</option>
+        <option value="miss">Chưa có cache (miss)</option>
+        <option value="bypass">Không dùng cache (bypass)</option>
+      </select>
+      <label><input id="failed" type="checkbox"> Chỉ lỗi</label>
+      <label><input id="live" type="checkbox" checked> Tự cập nhật</label>
+    </form>
+    <ol id="logs"></ol>
+    <p id="message" class="muted" role="status"></p>
+    <button id="more" type="button" hidden>Xem cũ hơn</button>
+  </section>
+</main>
+
+<dialog id="detail" aria-labelledby="d-title">
+  <div class="bar">
+    <h2 id="d-title"></h2>
+    <button id="copy-all" class="primary" type="button">Copy tất cả</button>
+    <button id="close" type="button">Đóng</button>
+  </div>
+  <div id="d-body"></div>
+</dialog>
+<div id="toast" role="status" popover="manual"></div>
+</body>
+</html>

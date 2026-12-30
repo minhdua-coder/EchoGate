@@ -1,0 +1,470 @@
+"use strict";
+
+const PAGE = 50;
+const POLL_MS = 3000;
+const STATS_MS = 15000;
+
+const $ = (id) => document.getElementById(id);
+// Nội dung log do bên ngoài gửi tới, nên chỉ đưa vào trang dưới dạng text, không bao giờ là HTML.
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+
+const number = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
+const ms = (value) =>
+  value == null ? "–"
+  : value >= 1000 ? `${number.format(value / 1000)} giây`
+  : `${number.format(value < 10 ? value : Math.round(value))} ms`;
+const bytes = (value) =>
+  value < 1024 ? `${value} B`
+  : value < 1048576 ? `${number.format(value / 1024)} KB`
+  : `${number.format(value / 1048576)} MB`;
+const time = (iso) => {
+  const date = new Date(iso);
+  const clock = date.toLocaleTimeString("vi-VN", { hour12: false });
+  return date.toDateString() === new Date().toDateString()
+    ? clock : `${clock} ${date.toLocaleDateString("vi-VN")}`;
+};
+const target = (log) => log.path + (log.query ? `?${log.query}` : "");
+const isBad = (log) => log.error || !log.status || log.status >= 400;
+const CACHE = { hit: "từ cache", miss: "chưa có cache", bypass: "không dùng cache" };
+const ERRORS = {
+  invalid_path: "đường dẫn không hợp lệ",
+  unknown_route: "không có dịch vụ này",
+  upstream_unreachable: "không kết nối được",
+  upstream_timeout: "quá thời gian chờ",
+  client_disconnected: "ứng dụng ngắt giữa chừng",
+  upstream_disconnected: "dịch vụ ngắt giữa chừng",
+  internal_error: "lỗi trong cổng",
+};
+const result = (log) =>
+  [log.status, log.error && (ERRORS[log.error] ?? log.error)].filter(Boolean).join(" ") || "–";
+
+async function api(path, options = {}) {
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch (error) {
+    if (error.name !== "AbortError") $("offline").hidden = false;
+    throw error;
+  }
+  $("offline").hidden = true;
+  if (!response.ok) {
+    const { detail } = await response.json().catch(() => ({}));
+    const text = typeof detail === "string" ? detail : `Cổng trả lỗi ${response.status}.`;
+    throw Object.assign(new Error(text), { shown: true });
+  }
+  return response.json();
+}
+
+let toastTimer;
+function toast(text) {
+  // Popover nằm trên cả dialog đang mở; ẩn rồi hiện lại để luôn ở lớp trên cùng.
+  $("toast").textContent = text;
+  $("toast").hidePopover();
+  $("toast").showPopover();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").hidePopover(), 2200);
+}
+const report = (error) =>
+  error.name === "AbortError" || toast(error.shown ? error.message : "Không gọi được cổng.");
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Mở qua địa chỉ IP trong mạng nội bộ (http) thì trình duyệt không cho dùng clipboard API.
+    const area = el("textarea", { value: text, readOnly: true });
+    ($("detail").open ? $("detail") : document.body).append(area);
+    area.select();
+    const done = document.execCommand("copy");
+    area.remove();
+    if (!done) return toast("Trình duyệt không cho copy.");
+  }
+  toast("Đã copy");
+}
+
+/* ---- Cache ---- */
+
+let clearArmed;
+function disarmClear() {
+  clearTimeout(clearArmed);
+  clearArmed = undefined;
+  $("clear").textContent = "Xoá cache";
+}
+
+function toggle(button, path) {
+  button.onclick = async () => {
+    const enabled = button.getAttribute("aria-checked") !== "true";
+    button.disabled = true;
+    switched += 1;
+    try {
+      showCache(await api(path, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      }));
+    } catch (error) {
+      report(error);
+    }
+    button.disabled = false;
+  };
+}
+
+toggle($("cache-all"), "cache");
+
+function showCache(cache) {
+  $("cache-all").setAttribute("aria-checked", cache.enabled);
+  $("cache-all").disabled = false;
+  $("cache-size").textContent =
+    `${cache.enabled ? "Đang bật" : "Đang tắt cho tất cả"}, đã lưu ${number.format(cache.entries)} kết quả (${bytes(cache.bytes)})`;
+  $("clear").disabled = !cache.entries;
+  $("routes").classList.toggle("off", !cache.enabled);
+  const routes = Object.entries(cache.routes);
+  if (!$("routes").children.length) {
+    for (const [name] of routes) {
+      const button = el("button", { type: "button", className: "switch", role: "switch" });
+      button.setAttribute("aria-label", `Cache cho ${name}`);
+      toggle(button, `cache/${name}`);
+      $("routes").append(el("li", { className: "line" },
+        el("div", {}, el("div", { textContent: name }), el("p", { className: "muted" })), button));
+      $("route").append(el("option", { value: name, textContent: name }));
+    }
+  }
+  routes.forEach(([, route], index) => {
+    const row = $("routes").children[index];
+    row.querySelector(".switch").setAttribute("aria-checked", route.enabled);
+    row.querySelector("p").textContent = route.methods.length
+      ? `${route.methods.join(", ")}, giữ ${number.format(route.ttl)} giây`
+      : "Không có method nào được cache";
+  });
+}
+
+let switched = 0;
+async function loadCache() {
+  const before = switched;
+  const cache = await api("cache");
+  // Vừa bấm công tắc trong lúc chờ thì câu trả lời này đã cũ.
+  if (before === switched) showCache(cache);
+}
+
+$("clear").onclick = async () => {
+  if (!clearArmed) {
+    $("clear").textContent = "Bấm lại để xoá";
+    clearArmed = setTimeout(disarmClear, 4000);
+    return;
+  }
+  disarmClear();
+  try {
+    const { deleted } = await api("cache", { method: "DELETE" });
+    toast(`Đã xoá ${number.format(deleted)} kết quả`);
+    await loadCache();
+  } catch (error) {
+    report(error);
+  }
+};
+
+/* ---- Số liệu ---- */
+
+async function loadStats() {
+  const s = await api("stats");
+  const looked = s.hits + s.misses;
+  $("s-total").textContent = number.format(s.total);
+  $("s-failed").textContent = `request, ${s.failed ? number.format(s.failed) : "không"} lỗi`;
+  $("s-rate").textContent = looked ? `${Math.round((s.hits / looked) * 100)}%` : "–";
+  $("s-hits").textContent = `${number.format(s.hits)}/${number.format(looked)} lượt`;
+  $("s-upstream").textContent = ms(s.upstream_ms);
+  $("s-hit-ms").textContent = `Từ cache: ${ms(s.hit_ms)}`;
+  $("stats").hidden = false;
+}
+
+/* ---- Danh sách log ---- */
+
+let search = new AbortController();
+let loading = false;
+let latest = 0; // Id mới nhất đã tìm tới.
+let next = null; // Chỗ tìm tiếp về phía cũ hơn.
+
+function filters() {
+  const params = new URLSearchParams();
+  if ($("q").value.trim()) params.set("q", $("q").value.trim());
+  if ($("route").value) params.set("route", $("route").value);
+  if ($("cache-state").value) params.set("cache", $("cache-state").value);
+  if ($("failed").checked) params.set("failed", "true");
+  return params;
+}
+
+/** Gọi tới khi đủ một trang hoặc hết log, vì mỗi lượt cổng chỉ tìm trong thời gian ngắn. */
+async function collect({ before, after }, signal, onItems) {
+  const params = filters();
+  let found = 0;
+  let newest;
+  if (after) params.set("after", after);
+  while (true) {
+    if (before != null) params.set("before", before);
+    params.set("limit", PAGE - found);
+    const page = await api(`logs?${params}`, { signal });
+    signal.throwIfAborted();
+    newest ??= page.latest;
+    found += page.items.length;
+    onItems(page.items);
+    before = page.next;
+    if (before == null || found >= PAGE) return { next: before, latest: newest };
+  }
+}
+
+function row(log) {
+  const status = el("span", { textContent: result(log), className: isBad(log) ? "bad" : "" });
+  const open = el("button", { type: "button", className: "open" },
+    el("span", { className: "path", textContent: `${log.method} ${target(log)}` }),
+    el("span", { className: "meta" }, status,
+      el("span", { textContent: CACHE[log.cache], className: log.cache === "hit" ? "hit" : "" }),
+      el("span", { textContent: ms(log.duration_ms) }),
+      el("span", { textContent: time(log.started_at) })));
+  open.onclick = () => {
+    openedHere = true;
+    location.hash = log.id;
+  };
+  const button = el("button", { type: "button", textContent: "Copy" });
+  button.setAttribute("aria-label", `Copy log ${log.id}`);
+  button.onclick = async () => {
+    try {
+      await copy(asText(await api(`logs/${log.id}`)));
+    } catch (error) {
+      report(error);
+    }
+  };
+  return el("li", {}, open, button);
+}
+
+function showMessage() {
+  $("more").hidden = next == null;
+  $("message").textContent = $("logs").children.length ? ""
+    : filters().size ? "Không có log nào khớp."
+    : "Chưa có request nào đi qua cổng.";
+}
+
+async function reload() {
+  search.abort();
+  search = new AbortController();
+  const { signal } = search;
+  $("more").hidden = true;
+  $("message").textContent = "Đang tìm…";
+  let fresh = true;
+  loading = true;
+  try {
+    const end = await collect({}, signal, (items) => {
+      // Giữ kết quả cũ tới khi có kết quả mới, để danh sách không nhấp nháy lúc đang gõ.
+      if (fresh) $("logs").replaceChildren();
+      fresh = false;
+      $("logs").append(...items.map(row));
+    });
+    ({ next, latest } = end);
+    loading = false;
+    showMessage();
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    loading = false;
+    latest = 0;
+    $("logs").replaceChildren();
+    $("message").textContent = error.shown ? error.message : "Không gọi được cổng.";
+  }
+}
+
+$("more").onclick = async () => {
+  const { signal } = search;
+  $("more").disabled = true;
+  $("message").textContent = "Đang tìm…";
+  try {
+    const end = await collect({ before: next }, signal,
+      (items) => $("logs").append(...items.map(row)));
+    next = end.next;
+    showMessage();
+  } catch (error) {
+    report(error);
+    if (!signal.aborted) $("message").textContent = "";
+  }
+  $("more").disabled = false;
+};
+
+async function addNew() {
+  // Đang đọc phần cũ hơn thì để yên danh sách, khi cuộn về đầu mới thêm dòng mới.
+  const top = $("logs").firstElementChild;
+  if (top && top.getBoundingClientRect().bottom < 0) return;
+  const { signal } = search;
+  const items = [];
+  const end = await collect({ after: latest }, signal, (page) => items.push(...page));
+  // Log bị xoá và đánh số lại, có quá nhiều dòng mới, hoặc danh sách đã quá dài: tải lại từ đầu.
+  const length = $("logs").children.length + items.length;
+  if (end.latest < latest || end.next != null || (items.length && length > 1000)) return reload();
+  latest = end.latest;
+  if (!items.length) return;
+  $("logs").prepend(...items.map(row));
+  showMessage();
+}
+
+let typing;
+$("q").oninput = () => {
+  clearTimeout(typing);
+  typing = setTimeout(reload, 300);
+};
+for (const id of ["route", "cache-state", "failed"]) $(id).onchange = reload;
+$("filters").onsubmit = (event) => {
+  event.preventDefault();
+  clearTimeout(typing);
+  $("q").blur(); // Đóng bàn phím trên điện thoại.
+  reload();
+};
+
+/* ---- Chi tiết ---- */
+
+/** Xuống dòng cho JSON mà không đổi giá trị: JSON.stringify sẽ làm tròn các số lớn. */
+function pretty(text) {
+  try {
+    if (!/^\s*[{[]/.test(text)) return text;
+    JSON.parse(text);
+  } catch {
+    return text;
+  }
+  const tokens = text.match(/"(?:\\.|[^"\\])*"|[{}[\],:]|[^\s{}[\],:"]+/g);
+  let depth = 0;
+  const out = [];
+  const newline = () => out.push("\n", "  ".repeat(depth));
+  tokens.forEach((token, i) => {
+    if (token === "{" || token === "[") {
+      out.push(token);
+      if (tokens[i + 1] === "}" || tokens[i + 1] === "]") return;
+      depth += 1;
+      newline();
+    } else if (token === "}" || token === "]") {
+      if (tokens[i - 1] !== "{" && tokens[i - 1] !== "[") {
+        depth -= 1;
+        newline();
+      }
+      out.push(token);
+    } else if (token === ",") {
+      out.push(token);
+      newline();
+    } else {
+      out.push(token === ":" ? ": " : token);
+    }
+  });
+  return out.join("");
+}
+
+function bodyText(log, side) {
+  const size = bytes(log[`${side}_bytes`]);
+  const text = pretty(log[`${side}_body`] ?? "");
+  switch (log[`${side}_body_state`]) {
+    case "empty": return { note: "Không có nội dung" };
+    case "binary": return { note: `Dữ liệu nhị phân ${size}, không lưu nội dung` };
+    case "encoded": return { note: `Nén kiểu cổng không đọc được, ${size}, không lưu nội dung` };
+    case "truncated": return { text, note: `Chỉ lưu phần đầu, nội dung gốc ${size}` };
+    default: return { text, note: size };
+  }
+}
+const headerText = (headers) => headers.map(([name, value]) => `${name}: ${value}`).join("\n");
+
+const summary = (log) => [
+  `${result(log)}, ${CACHE[log.cache]}, ${ms(log.duration_ms)}`,
+  `${new Date(log.started_at).toLocaleString("vi-VN", { hour12: false })}`,
+];
+const parts = (log) => [
+  ["Request header", { text: headerText(log.request_headers) }],
+  ["Request body", bodyText(log, "request")],
+  ["Response header", { text: headerText(log.response_headers) }],
+  ["Response body", bodyText(log, "response")],
+];
+
+function asText(log) {
+  const sections = parts(log).map(([title, { text, note }]) =>
+    `--- ${title}${note ? ` (${note})` : ""}${text ? `\n${text}` : ""}`);
+  return [`#${log.id} ${log.method} ${target(log)}`, ...summary(log), "", sections.join("\n\n")]
+    .join("\n");
+}
+
+function highlighted(text) {
+  const wanted = $("q").value.trim();
+  if (!wanted) return [text];
+  const pattern = new RegExp(wanted.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&"), "gi");
+  const out = [];
+  let position = 0;
+  for (const match of text.matchAll(pattern)) {
+    out.push(text.slice(position, match.index), el("mark", { textContent: match[0] }));
+    position = match.index + match[0].length;
+    if (out.length > 1000) break;
+  }
+  return [...out, text.slice(position)];
+}
+
+let opened = 0;
+let openedHere = false; // Mở bằng cách bấm trong danh sách, nên lùi một bước là về danh sách.
+async function openFromHash() {
+  const id = Number(location.hash.slice(1));
+  const turn = ++opened;
+  if (!Number.isSafeInteger(id) || id <= 0) return $("detail").close();
+  let log;
+  try {
+    log = await api(`logs/${id}`);
+  } catch (error) {
+    report(error);
+    if (turn === opened) history.replaceState(null, "", location.pathname);
+    return;
+  }
+  if (turn !== opened) return;
+  $("d-title").textContent = `Log ${log.id}`;
+  $("copy-all").onclick = () => copy(asText(log));
+  const [line, when] = summary(log);
+  $("d-body").replaceChildren(
+    el("div", {},
+      el("p", { className: "path" }, ...highlighted(`${log.method} ${target(log)}`)),
+      el("p", { className: isBad(log) ? "bad" : "muted", textContent: line }),
+      el("p", { className: "muted", textContent: when })),
+    ...parts(log).map(([title, { text, note }]) => {
+      const head = el("div", { className: "part-head" },
+        el("div", {}, el("h3", { textContent: title }),
+          ...(note ? [el("p", { className: "muted", textContent: note })] : [])));
+      const section = el("section", {}, head);
+      if (text) {
+        const button = el("button", { type: "button", textContent: "Copy" });
+        button.setAttribute("aria-label", `Copy ${title}`);
+        button.onclick = () => copy(text);
+        head.append(button);
+        section.append(el("pre", {}, ...highlighted(text)));
+      }
+      return section;
+    }));
+  if (!$("detail").open) $("detail").showModal();
+  $("detail").scrollTop = 0;
+}
+
+// Mỗi log có địa chỉ riêng, nên nút Back của điện thoại đóng chi tiết thay vì rời trang.
+addEventListener("hashchange", openFromHash);
+$("close").onclick = () => $("detail").close();
+$("detail").onclick = (event) => { if (event.target === $("detail")) $("detail").close(); };
+$("detail").onclose = () => {
+  if (location.hash && openedHere) history.back();
+  else if (location.hash) history.replaceState(null, "", location.pathname);
+  openedHere = false;
+};
+
+/* ---- Chạy ---- */
+
+let statsAt = 0;
+async function refresh() {
+  if (document.hidden) return;
+  if (Date.now() - statsAt > STATS_MS || !$("offline").hidden) {
+    statsAt = Date.now();
+    await Promise.all([loadCache(), loadStats()]);
+  }
+  if ($("live").checked && !loading) await addNew();
+}
+
+(async function poll() {
+  await refresh().catch(() => {});
+  setTimeout(poll, POLL_MS);
+})();
+reload();
+openFromHash();
