@@ -9,6 +9,14 @@ path = "echogate.db"
 max_body_bytes = 262144   # mỗi body chỉ lưu ngần này byte đầu
 mask = []                 # tên trường cần che thêm, ví dụ ["cccd", "so_the"]
 
+# Gặp lại đúng request cũ của cùng người gọi thì trả kết quả đã lưu.
+[cache]
+enabled = true
+path = "echogate-cache.db"
+ttl = 300                     # giây
+max_entry_bytes = 2097152     # phản hồi lớn hơn thì không lưu
+max_total_bytes = 268435456   # đầy thì bỏ mục sắp hết hạn trước
+
 # Mỗi route là một dịch vụ phía sau. Ứng dụng đổi địa chỉ
 #   https://httpbin.org/get   thành   http://127.0.0.1:8080/httpbin/get
 [routes.httpbin]
@@ -18,3 +26,6 @@ upstream = "https://httpbin.org"
 upstream = "https://api.github.com"
 connect_timeout = 10   # giây, mặc định 10
 read_timeout = 300     # giây chờ giữa hai lần nhận dữ liệu, mặc định 300
+cache = true           # false để tắt riêng route này
+cache_ttl = 60         # thay cho ttl chung
+cache_methods = ["GET"]   # thêm "POST" chỉ khi POST của dịch vụ này là truy vấn, không ghi dữ liệu

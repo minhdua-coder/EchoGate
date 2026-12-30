@@ -1,5 +1,6 @@
 """Đọc và kiểm tra cấu hình TOML."""
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -14,12 +15,19 @@ class ConfigError(ValueError):
     pass
 
 
+def _is_positive(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < math.inf
+
+
 @dataclass(frozen=True)
 class Route:
     name: str
     upstream: str
     connect_timeout: float = 10.0
     read_timeout: float = 300.0
+    cache: bool = True
+    cache_ttl: float | None = None  # None: theo [cache] ttl
+    cache_methods: tuple[str, ...] = ("GET",)
 
     def __post_init__(self) -> None:
         if not _ROUTE_NAME.fullmatch(self.name):
@@ -35,8 +43,16 @@ class Route:
             )
         for key in ("connect_timeout", "read_timeout"):
             value = getattr(self, key)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            if not _is_positive(value):
                 raise ConfigError(f"route {self.name}: {key} phải là số dương")
+        if not isinstance(self.cache, bool):
+            raise ConfigError(f"route {self.name}: cache phải là true hoặc false")
+        if self.cache_ttl is not None and not _is_positive(self.cache_ttl):
+            raise ConfigError(f"route {self.name}: cache_ttl phải là số dương")
+        methods = self.cache_methods
+        if not isinstance(methods, (list, tuple)) or not all(m in ("GET", "POST") for m in methods):
+            raise ConfigError(f"route {self.name}: cache_methods chỉ nhận \"GET\" và \"POST\"")
+        object.__setattr__(self, "cache_methods", tuple(methods))
         object.__setattr__(self, "upstream", self.upstream.rstrip("/"))
 
 
@@ -63,11 +79,38 @@ class LogConfig:
 
 
 @dataclass(frozen=True)
+class CacheConfig:
+    enabled: bool = True
+    path: str = "echogate-cache.db"
+    ttl: float = 300.0
+    max_entry_bytes: int = 2 * 1024 * 1024
+    max_total_bytes: int = 256 * 1024 * 1024
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ConfigError("[cache]: enabled phải là true hoặc false")
+        if not isinstance(self.path, str) or not self.path:
+            raise ConfigError("[cache]: path phải là đường dẫn file")
+        if not _is_positive(self.ttl):
+            raise ConfigError("[cache]: ttl phải là số dương")
+        for key in ("max_entry_bytes", "max_total_bytes"):
+            value = getattr(self, key)
+            if not isinstance(value, int) or not _is_positive(value):
+                raise ConfigError(f"[cache]: {key} phải là số nguyên dương")
+
+
+@dataclass(frozen=True)
 class Config:
     routes: dict[str, Route] = field(default_factory=dict)
     log: LogConfig = LogConfig()
+    cache: CacheConfig = CacheConfig()
     host: str = "127.0.0.1"
     port: int = 8080
+
+
+_ROUTE_KEYS = {
+    "upstream", "connect_timeout", "read_timeout", "cache", "cache_ttl", "cache_methods",
+}  # fmt: skip
 
 
 def _reject_unknown(where: str, given: dict, allowed: set[str]) -> None:
@@ -76,20 +119,27 @@ def _reject_unknown(where: str, given: dict, allowed: set[str]) -> None:
 
 
 def parse_config(data: dict) -> Config:
-    _reject_unknown("cấu hình", data, {"server", "log", "routes"})
+    _reject_unknown("cấu hình", data, {"server", "log", "cache", "routes"})
     server = data.get("server", {})
     _reject_unknown("[server]", server, {"host", "port"})
     log = data.get("log", {})
     _reject_unknown("[log]", log, {"enabled", "path", "max_body_bytes", "mask"})
+    cache = data.get("cache", {})
+    _reject_unknown(
+        "[cache]", cache, {"enabled", "path", "ttl", "max_entry_bytes", "max_total_bytes"}
+    )
     routes = {}
     for name, values in data.get("routes", {}).items():
         if not isinstance(values, dict) or "upstream" not in values:
             raise ConfigError(f"route {name}: thiếu upstream")
-        _reject_unknown(f"route {name}", values, {"upstream", "connect_timeout", "read_timeout"})
+        _reject_unknown(f"route {name}", values, _ROUTE_KEYS)
         routes[name] = Route(name=name, **values)
     if not routes:
         raise ConfigError("cần ít nhất một [routes.<tên>]")
-    return Config(routes=routes, log=LogConfig(**log), **server)
+    log_config, cache_config = LogConfig(**log), CacheConfig(**cache)
+    if Path(log_config.path).resolve() == Path(cache_config.path).resolve():
+        raise ConfigError("[cache]: path phải khác file log")
+    return Config(routes=routes, log=log_config, cache=cache_config, **server)
 
 
 def load_config(path: str | Path) -> Config:

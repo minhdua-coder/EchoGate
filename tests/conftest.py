@@ -120,12 +120,13 @@ def log_path(tmp_path):
 
 
 @pytest.fixture
-def gate(upstream, log_path):
+def gate(upstream, log_path, tmp_path):
     with socket.create_server(("127.0.0.1", 0)) as sock:
         closed_port = sock.getsockname()[1]
     config = parse_config(
         {
             "log": {"path": str(log_path), "max_body_bytes": 1000, "mask": ["cccd"]},
+            "cache": {"path": str(tmp_path / "cache.db")},
             "routes": {
                 "up": {"upstream": upstream.url},
                 "based": {"upstream": f"{upstream.url}/v1/"},

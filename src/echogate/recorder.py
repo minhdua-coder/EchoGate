@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
     query TEXT NOT NULL,
     status INTEGER,                     -- NULL nếu client ngắt trước khi có phản hồi
     error TEXT,                         -- NULL nếu trọn vẹn
-    cache TEXT NOT NULL,                -- hiện luôn là 'bypass' vì chưa có cache
+    cache TEXT NOT NULL,                -- hit, miss, bypass
     ttfb_ms REAL,                       -- tới lúc nhận được header của upstream
     duration_ms REAL NOT NULL,          -- tới lúc gửi xong phản hồi
     request_headers TEXT NOT NULL,      -- JSON: [[tên, giá trị], ...]

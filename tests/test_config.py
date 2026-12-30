@@ -27,6 +27,14 @@ def test_example_config_loads():
         {"routes": OK, "log": {"mask": "password"}},
         {"routes": OK, "log": {"max_body_bytes": -1}},
         {"routes": OK, "log": {"pth": "x.db"}},
+        {"routes": OK, "cache": {"ttl": 0}},
+        {"routes": OK, "cache": {"enabled": "no"}},
+        {"routes": OK, "cache": {"max_total_bytes": 1.5}},
+        {"routes": OK, "cache": {"path": "./echogate.db"}},
+        {"routes": {"a": {**OK["a"], "cache": "off"}}},
+        {"routes": {"a": {**OK["a"], "cache_ttl": -1}}},
+        {"routes": {"a": {**OK["a"], "cache_methods": "GET"}}},
+        {"routes": {"a": {**OK["a"], "cache_methods": ["DELETE"]}}},
     ],
 )
 def test_bad_config_is_rejected(data):
