@@ -241,7 +241,7 @@ def test_switch_and_clear_while_running(gate):
     assert state(gate.get("/other/a")) == "miss"
 
     gate.put("/_echogate/cache/up", json={"enabled": True})
-    assert gate.delete("/_echogate/cache").json() == {"deleted": 2}
+    assert gate.delete("/_echogate/cache").json() == {"deleted": 2, "edited": 0}
     assert state(gate.get("/up/a")) == "miss"
 
 

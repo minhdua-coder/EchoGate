@@ -17,6 +17,14 @@ ttl = 300                     # giây
 max_entry_bytes = 2097152     # phản hồi lớn hơn thì không lưu
 max_total_bytes = 268435456   # đầy thì bỏ mục sắp hết hạn trước
 
+# LLM trên Microsoft Foundry. Thay "ten-resource" bằng tên resource của bạn, rồi đổi địa chỉ:
+#   https://ten-resource.services.ai.azure.com/openai/v1   thành   http://127.0.0.1:8080/foundry/openai/v1
+#   https://ten-resource.services.ai.azure.com/anthropic   thành   http://127.0.0.1:8080/foundry/anthropic
+[routes.foundry]
+upstream = "https://ten-resource.services.ai.azure.com"
+llm = true             # cache lời gọi sinh nội dung, copy được input và sửa được output
+cache_ttl = 86400      # giây
+
 # Mỗi route là một dịch vụ phía sau. Ứng dụng đổi địa chỉ
 #   https://httpbin.org/get   thành   http://127.0.0.1:8080/httpbin/get
 [routes.httpbin]

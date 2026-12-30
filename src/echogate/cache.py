@@ -17,6 +17,7 @@ import httpx
 
 from .config import CacheConfig, Route
 from .headers import RawHeaders
+from .llm import Call, key_headers
 
 logger = logging.getLogger("echogate")
 
@@ -44,11 +45,27 @@ CREATE TABLE IF NOT EXISTS entries (
     expires_at REAL NOT NULL,
     size INTEGER NOT NULL,
     headers TEXT NOT NULL,
+    edited INTEGER NOT NULL DEFAULT 0,  -- 1: output do người dùng nhập
     body BLOB NOT NULL
 );
+-- Input nguyên văn của các lần gọi LLM, để copy và sửa output. Header không được lưu ở đây.
+CREATE TABLE IF NOT EXISTS llm_inputs (
+    key TEXT PRIMARY KEY,
+    used_at REAL NOT NULL,
+    size INTEGER NOT NULL,
+    api TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    model TEXT NOT NULL,
+    body BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS llm_inputs_used_at ON llm_inputs (used_at);
 CREATE INDEX IF NOT EXISTS entries_expires_at ON entries (expires_at);
 CREATE INDEX IF NOT EXISTS entries_resource ON entries (resource);
 """
+
+
+_INPUT_TTL = 7 * 24 * 3600  # Tính từ lần gọi gần nhất.
+_FOREVER = 253402300799.0  # Cuối năm 9999.
 
 
 @dataclass(frozen=True)
@@ -56,6 +73,11 @@ class Entry:
     headers: RawHeaders
     body: bytes
     age: int
+    edited: bool = False
+    expires_at: float | None = None  # None: không hết hạn
+
+    def text(self) -> str:
+        return httpx.Response(200, headers=self.headers, content=self.body).text
 
 
 def _hash(*parts: object) -> str:
@@ -63,6 +85,8 @@ def _hash(*parts: object) -> str:
 
 
 def request_key(route: Route, method: str, target: bytes, headers: RawHeaders, body: bytes) -> str:
+    if route.llm:
+        headers = key_headers(headers)
     kept = sorted((n.lower(), v) for n, v in headers if n.lower() not in _NOT_IN_KEY)
     digest = hashlib.sha256(body).hexdigest()
     return _hash(route.name, route.upstream, method, target, kept, digest)
@@ -133,9 +157,16 @@ class Cache:
         self._db.execute("PRAGMA synchronous = NORMAL")
         self._db.execute("PRAGMA secure_delete = ON")  # Mục đã xoá không còn đọc được từ file.
         self._db.executescript(_SCHEMA)
+        # File tạo từ bản chưa có LLM.
+        if "edited" not in {row[1] for row in self._db.execute("PRAGMA table_info(entries)")}:
+            self._db.execute("ALTER TABLE entries ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
         with self._db:
             self._db.execute("DELETE FROM entries WHERE expires_at <= ?", (time.time(),))
-        self._bytes = self._total()
+            self._db.execute(
+                "DELETE FROM llm_inputs WHERE used_at <= ?", (time.time() - _INPUT_TTL,)
+            )
+        self._bytes = self._total("entries")
+        self._input_bytes = self._total("llm_inputs")
 
     def close(self) -> None:
         self._db.close()
@@ -151,9 +182,36 @@ class Cache:
     async def forget(self, resource: str) -> None:
         await self._run(lambda: self._delete("resource = ?", resource))
 
-    async def clear(self) -> int:
-        """Trả về số mục đã xoá. Lỗi được báo ra, vì đây là lệnh của người dùng."""
-        return await anyio.to_thread.run_sync(self._locked, lambda: self._delete("1"))
+    async def remember_input(self, key: str, call: Call) -> None:
+        await self._run(lambda: self._remember_input(key, call))
+
+    # Các hàm dưới đây báo lỗi ra ngoài, vì là lệnh của người dùng.
+
+    async def clear(self, everything: bool = False) -> int:
+        """Trả về số mục đã xoá. Giữ lại output do người dùng nhập, trừ khi `everything`."""
+
+        def work() -> int:
+            if everything:
+                self._db.execute("DELETE FROM llm_inputs")
+                self._input_bytes = 0
+            return self._delete("1" if everything else "edited = 0")
+
+        return await anyio.to_thread.run_sync(self._locked, work)
+
+    async def llm_call(self, key: str) -> tuple[Call | None, Entry | None]:
+        """Input đã lưu và kết quả còn hạn của nó."""
+        return await anyio.to_thread.run_sync(
+            self._locked, lambda: (self._input(key), self._get(key))
+        )
+
+    async def edit(self, key: str, headers: RawHeaders, body: bytes, ttl: float | None) -> bool:
+        """False nếu không còn chỗ."""
+        return await anyio.to_thread.run_sync(
+            self._locked, lambda: self._put(key, "", headers, body, ttl, edited=True)
+        )
+
+    async def remove(self, key: str) -> int:
+        return await anyio.to_thread.run_sync(self._locked, lambda: self._delete("key = ?", key))
 
     async def stats(self) -> dict[str, int]:
         return await anyio.to_thread.run_sync(self._locked, self._stats)
@@ -167,48 +225,99 @@ class Cache:
 
     def _locked(self, work: Callable[[], T]) -> T:
         with self._lock:
-            before = self._bytes
+            before = self._bytes, self._input_bytes
             try:
                 with self._db:
                     return work()
             except BaseException:
-                self._bytes = before  # Giao dịch đã được hoàn lại.
+                self._bytes, self._input_bytes = before  # Giao dịch đã được hoàn lại.
                 raise
 
-    def _total(self) -> int:
-        return self._db.execute("SELECT coalesce(sum(size), 0) FROM entries").fetchone()[0]
+    def _total(self, table: str) -> int:
+        return self._db.execute(f"SELECT coalesce(sum(size), 0) FROM {table}").fetchone()[0]
 
     def _stats(self) -> dict[str, int]:
-        count, size = self._db.execute(
-            "SELECT count(*), coalesce(sum(size), 0) FROM entries WHERE expires_at > ?",
+        count, size, edited = self._db.execute(
+            "SELECT count(*), coalesce(sum(size), 0), coalesce(sum(edited), 0)"
+            " FROM entries WHERE expires_at > ?",
             (time.time(),),
         ).fetchone()
-        return {"entries": count, "bytes": size}
+        return {"entries": count, "bytes": size, "edited": edited}
 
     def _get(self, key: str) -> Entry | None:
         now = time.time()
         row = self._db.execute(
-            "SELECT headers, body, created_at FROM entries WHERE key = ? AND expires_at > ?",
+            "SELECT headers, body, created_at, edited, expires_at FROM entries"
+            " WHERE key = ? AND expires_at > ?",
             (key, now),
         ).fetchone()
         if row is None:
             return None
         headers = [(n.encode("latin-1"), v.encode("latin-1")) for n, v in json.loads(row[0])]
-        return Entry(headers, row[1], max(0, int(now - row[2])))
+        expires_at = None if row[4] == _FOREVER else row[4]
+        return Entry(headers, row[1], max(0, int(now - row[2])), bool(row[3]), expires_at)
 
-    def _put(self, key: str, resource: str, headers: RawHeaders, body: bytes, ttl: float) -> None:
+    def _put(
+        self,
+        key: str,
+        resource: str,
+        headers: RawHeaders,
+        body: bytes,
+        ttl: float | None,
+        edited: bool = False,
+    ) -> bool:
         now = time.time()
         text = json.dumps([[n.decode("latin-1"), v.decode("latin-1")] for n, v in headers])
         size = len(body) + len(text)
-        self._delete("key = ? OR expires_at <= ?", key, now)
-        while self._bytes + size > self._max_total_bytes:
-            if not self._delete("key IN (SELECT key FROM entries ORDER BY expires_at LIMIT 20)"):
-                return  # Một mình mục này đã lớn hơn cả cache.
+        self._delete("expires_at <= ?", now)
+        # Phản hồi của dịch vụ không được ghi đè output do người dùng nhập.
+        same = self._db.execute("SELECT size, edited FROM entries WHERE key = ?", (key,)).fetchone()
+        if same and same[1] and not edited:
+            return False
+        room = self._max_total_bytes - size + (same[0] if same else 0)
+        while self._bytes > room:
+            # Output do người dùng nhập không bị bỏ để lấy chỗ.
+            if not self._delete(
+                "key IN (SELECT key FROM entries WHERE edited = 0 AND key != ?"
+                " ORDER BY expires_at LIMIT 20)",
+                key,
+            ):
+                return False
+        self._delete("key = ?", key)
         self._db.execute(
-            "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (key, resource, now, now + ttl, size, text, body),
+            "INSERT INTO entries (key, resource, created_at, expires_at, size, headers, body,"
+            " edited) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (key, resource, now, _FOREVER if ttl is None else now + ttl, size, text, body, edited),
         )
         self._bytes += size
+        return True
+
+    def _input(self, key: str) -> Call | None:
+        row = self._db.execute(
+            "SELECT api, stream, model, body FROM llm_inputs WHERE key = ?", (key,)
+        ).fetchone()
+        return Call(*row) if row else None
+
+    def _remember_input(self, key: str, call: Call) -> None:
+        now, size = time.time(), len(call.body)
+        if self._db.execute(
+            "UPDATE llm_inputs SET used_at = ? WHERE key = ?", (now, key)
+        ).rowcount:
+            return
+        if size > self._max_total_bytes:
+            return
+        self._forget_inputs("used_at <= ?", now - _INPUT_TTL)
+        while self._input_bytes + size > self._max_total_bytes:
+            self._forget_inputs("key IN (SELECT key FROM llm_inputs ORDER BY used_at LIMIT 20)")
+        self._db.execute(
+            "INSERT INTO llm_inputs VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (key, now, size, call.api, call.stream, call.model, call.body),
+        )
+        self._input_bytes += size
+
+    def _forget_inputs(self, where: str, *values: object) -> None:
+        sizes = self._db.execute(f"DELETE FROM llm_inputs WHERE {where} RETURNING size", values)
+        self._input_bytes -= sum(size for (size,) in sizes.fetchall())
 
     def _delete(self, where: str, *values: object) -> int:
         sizes = self._db.execute(

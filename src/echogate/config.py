@@ -1,5 +1,6 @@
 """Đọc và kiểm tra cấu hình TOML."""
 
+import importlib.util
 import math
 import re
 import tomllib
@@ -9,6 +10,11 @@ from urllib.parse import urlsplit
 
 # "_" ở đầu dành riêng cho các đường dẫn nội bộ như /_echogate/health.
 _ROUTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
+
+# upstream = "litellm" được gọi ngay trong cổng, không qua mạng. Tên miền .invalid không bao giờ có
+# thật (RFC 2606), nên lỡ không được chặn lại thì cũng không gửi nhầm đi đâu.
+LITELLM_URL = "http://litellm.invalid"
 
 
 class ConfigError(ValueError):
@@ -27,13 +33,23 @@ class Route:
     read_timeout: float = 300.0
     cache: bool = True
     cache_ttl: float | None = None  # None: theo [cache] ttl
-    cache_methods: tuple[str, ...] = ("GET",)
+    cache_methods: tuple[str, ...] | None = None  # None: GET, hoặc lời gọi sinh nội dung nếu là LLM
+    llm: bool = False
 
     def __post_init__(self) -> None:
         if not _ROUTE_NAME.fullmatch(self.name):
             raise ConfigError(f"tên route không hợp lệ: {self.name!r}")
         if not isinstance(self.upstream, str):
             raise ConfigError(f"route {self.name}: upstream phải là chuỗi")
+        if not isinstance(self.llm, bool):
+            raise ConfigError(f"route {self.name}: llm phải là true hoặc false")
+        if self.upstream == "litellm":
+            if importlib.util.find_spec("litellm") is None:
+                raise ConfigError(
+                    f'route {self.name}: chưa cài LiteLLM, hãy chạy: pip install -e ".[litellm]"'
+                )
+            object.__setattr__(self, "upstream", LITELLM_URL)
+            object.__setattr__(self, "llm", True)
         url = urlsplit(self.upstream)
         if url.scheme not in ("http", "https") or not url.hostname:
             raise ConfigError(f"route {self.name}: upstream phải là URL http(s) đầy đủ")
@@ -49,7 +65,11 @@ class Route:
             raise ConfigError(f"route {self.name}: cache phải là true hoặc false")
         if self.cache_ttl is not None and not _is_positive(self.cache_ttl):
             raise ConfigError(f"route {self.name}: cache_ttl phải là số dương")
+        if self.llm and self.cache_methods is not None:
+            raise ConfigError(f"route {self.name}: route LLM không dùng cache_methods")
         methods = self.cache_methods
+        if methods is None:
+            methods = ("POST",) if self.llm else ("GET",)
         if not isinstance(methods, (list, tuple)) or not all(m in ("GET", "POST") for m in methods):
             raise ConfigError(f"route {self.name}: cache_methods chỉ nhận \"GET\" và \"POST\"")
         object.__setattr__(self, "cache_methods", tuple(methods))
@@ -109,7 +129,7 @@ class Config:
 
 
 _ROUTE_KEYS = {
-    "upstream", "connect_timeout", "read_timeout", "cache", "cache_ttl", "cache_methods",
+    "upstream", "connect_timeout", "read_timeout", "cache", "cache_ttl", "cache_methods", "llm",
 }  # fmt: skip
 
 

@@ -1,6 +1,6 @@
 # EchoGate
 
-Cổng trung gian đứng giữa ứng dụng và các dịch vụ bên ngoài. Bản hiện tại có: **chuyển tiếp HTTP có streaming**, **ghi log**, **cache** và **trang web** để xem log, bật tắt cache.
+Cổng trung gian đứng giữa ứng dụng và các dịch vụ bên ngoài. Bản hiện tại có: **chuyển tiếp HTTP có streaming**, **ghi log**, **cache**, **LLM** (Microsoft Foundry và các dịch vụ khác) và **trang web** để xem log, bật tắt cache, sửa output của LLM.
 
 ## Chạy
 
@@ -25,11 +25,12 @@ Mở <http://127.0.0.1:8080/_echogate/> để xem log và bật tắt cache.
 - **Tìm log** trong đường dẫn, header và nội dung hai chiều, không phân biệt hoa thường; lọc theo dịch vụ, trạng thái cache hoặc chỉ xem lỗi. Từ khoá được tìm nguyên cụm.
 - **Copy** cả dòng log, hoặc riêng từng header, body.
 - **Bật tắt cache** cho tất cả hoặc từng dịch vụ, và xoá cache. Giống lệnh ở phần Cache, trạng thái bật tắt trở về theo cấu hình khi khởi động lại.
+- **Copy input và sửa output của LLM**, xem phần LLM.
 - **Số liệu 24 giờ qua:** số request, tỉ lệ trúng cache, độ trễ trung vị của dịch vụ và của cache.
 
-Log hiển thị là bản đã che. Trang chỉ mở được bằng `localhost`, địa chỉ IP hoặc đúng `host` trong cấu hình; tên miền khác bị từ chối để trang web lạ không đọc được log.
+Log hiển thị là bản đã che, trừ input gốc của LLM. Trang chỉ mở được bằng `localhost`, địa chỉ IP hoặc đúng `host` trong cấu hình; tên miền khác bị từ chối để trang web lạ không đọc được log.
 
-API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `before`, `after`, `limit`), `GET /_echogate/logs/<id>`, `GET /_echogate/stats`.
+API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `before`, `after`, `limit`), `GET /_echogate/logs/<id>`, `GET`, `PUT` và `DELETE /_echogate/logs/<id>/llm`, `GET /_echogate/stats`.
 
 ## Hành vi
 
@@ -88,12 +89,54 @@ Gặp lại đúng request cũ khi cache còn hạn, cổng trả ngay kết qu�
 curl http://127.0.0.1:8080/_echogate/cache                                    # trạng thái, số mục, dung lượng
 curl -X PUT -H 'content-type: application/json' -d '{"enabled": false}' http://127.0.0.1:8080/_echogate/cache          # tắt tất cả
 curl -X PUT -H 'content-type: application/json' -d '{"enabled": false}' http://127.0.0.1:8080/_echogate/cache/github   # tắt một route
-curl -X DELETE http://127.0.0.1:8080/_echogate/cache                          # xoá hết
+curl -X DELETE http://127.0.0.1:8080/_echogate/cache                          # xoá hết, trừ output LLM đã sửa
 ```
 
 Tắt không xoá dữ liệu: bật lại thì các mục còn hạn dùng tiếp. Khởi động lại cổng thì trạng thái bật tắt trở về theo file cấu hình.
 
 Phản hồi được lưu **nguyên văn, không che** trong `echogate-cache.db` (chỉ chủ file đọc được), vì ứng dụng cần nhận đúng nội dung gốc. Thông tin đăng nhập trong request chỉ nằm ở dạng băm. Dịch vụ trả về dữ liệu quá nhạy cảm thì đặt `cache = false`.
+
+## LLM
+
+Khai báo route với `llm = true`. Với Microsoft Foundry:
+
+```toml
+[routes.foundry]
+upstream = "https://<resource>.services.ai.azure.com"
+llm = true
+```
+
+Ứng dụng giữ nguyên khoá, tên deployment và code, chỉ đổi địa chỉ:
+
+```python
+OpenAI(base_url="http://127.0.0.1:8080/foundry/openai/v1", api_key=...)       # các model dùng API kiểu OpenAI
+AnthropicFoundry(base_url="http://127.0.0.1:8080/foundry/anthropic", api_key=...)   # Claude
+```
+
+Dùng được cả khoá API lẫn Entra ID, cả địa chỉ cũ `/openai/deployments/<tên>/...?api-version=...`. Nhà cung cấp khác có API Chat Completions, Responses, Messages (Anthropic) hoặc Gemini cũng khai báo như vậy.
+
+**Khác với route HTTP thường:**
+
+- Chỉ cache lời gọi sinh nội dung và embeddings, kể cả stream. Các đường dẫn khác như `files`, `models` chỉ được chuyển tiếp. Câu trả lời bị đứt hoặc báo lỗi giữa chừng không được lưu.
+- Thời hạn theo `cache_ttl` hoặc `ttl`, không theo `Cache-Control` của nhà cung cấp.
+- Khoá cache bỏ qua các header đổi theo từng lần thử lại (`Idempotency-Key`, `X-Stainless-*`). Token Entra ID được nhận theo tài khoản, nên token mới của cùng tài khoản vẫn dùng lại được cache.
+- Cổng xin phản hồi không nén và bỏ `Set-Cookie` của nhà cung cấp.
+
+**Copy input, sửa output:** mở một lần gọi trong trang web.
+
+1. *Copy input* lấy toàn bộ tin nhắn dưới dạng chữ để dán vào agent chat; *Copy JSON gốc* lấy đúng từng ký tự ứng dụng đã gửi.
+2. Dán câu trả lời vào ô Output, chọn thời hạn (mặc định 30 ngày) rồi *Lưu vào cache*.
+3. Từ đó cùng input, cùng người gọi sẽ nhận output này, đúng dạng API và kiểu stream mà ứng dụng dùng, với số token bằng 0. Phản hồi có header `x-echogate-edited: 1`.
+
+- Làm được cả khi lần gọi gốc bị lỗi, ví dụ hết hạn mức.
+- Ứng dụng yêu cầu JSON thì output phải là JSON hợp lệ mới lưu được.
+- Output đã sửa không bị ghi đè, không bị bỏ khi cache đầy và không mất khi bấm *Xoá cache*. Xoá từng cái bằng *Bỏ output đã sửa*, hoặc xoá hết kèm input gốc bằng `curl -X DELETE 'http://127.0.0.1:8080/_echogate/cache?everything=true'`.
+- Chỉ sửa được output dạng chữ, không tạo được tool call. Ảnh và file trong input không copy được dưới dạng chữ.
+- Khác một ký tự trong input, kể cả ngày giờ chèn vào prompt, là một input khác.
+
+Input gốc được lưu **không che** trong `echogate-cache.db`, 7 ngày kể từ lần gọi gần nhất. Khoá API không nằm trong đó. Đặt `cache = false` cho route thì input gốc không được lưu, và không copy hay sửa được.
+
+**LiteLLM:** nếu cần một địa chỉ kiểu OpenAI cho nhiều nhà cung cấp, chạy `uv sync --extra litellm` (Windows: `.venv\Scripts\python -m pip install -e ".[litellm]"`) rồi khai báo `upstream = "litellm"`. Route này nhận `POST /v1/chat/completions` với `model` theo cách đặt tên của LiteLLM, ví dụ `azure_ai/<deployment>`. Khoá lấy từ `Authorization` của ứng dụng, không có thì lấy từ biến môi trường của cổng; địa chỉ Foundry đặt ở `AZURE_AI_API_BASE`.
 
 ## Giới hạn
 
@@ -117,6 +160,8 @@ uv run ruff check
 - `masking.py`: che password, token
 - `recorder.py`: ghi log vào SQLite
 - `cache.py`: khoá, thời hạn và nơi lưu cache
+- `llm.py`: đọc input, output và dựng lại phản hồi của LLM
+- `litellm_route.py`: route `upstream = "litellm"`
 - `logs.py`: tìm và đọc log
 - `admin.py`, `ui/`: trang web và API dưới `/_echogate`
 - `app.py`: ghép thành ứng dụng FastAPI

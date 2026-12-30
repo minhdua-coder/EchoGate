@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS exchanges (
     response_headers TEXT NOT NULL,
     response_body TEXT,
     response_body_state TEXT NOT NULL,
-    response_bytes INTEGER NOT NULL
+    response_bytes INTEGER NOT NULL,
+    llm_key TEXT                        -- khoá cache của lần gọi LLM, NULL nếu không sửa được
 );
 CREATE INDEX IF NOT EXISTS exchanges_started_at ON exchanges (started_at);
 """
@@ -82,6 +83,7 @@ class Exchange:
     cache: str = "bypass"
     ttfb_ms: float | None = None
     duration_ms: float = field(default=0.0)
+    llm_key: str | None = None
 
 
 def _decompress(data: bytes, limit: int) -> tuple[bytes, bool]:
@@ -147,6 +149,9 @@ class Recorder:
         self._db.execute("PRAGMA journal_mode = WAL")  # Đọc log được trong lúc đang ghi.
         self._db.execute("PRAGMA synchronous = NORMAL")
         self._db.executescript(_SCHEMA)
+        # File tạo từ bản chưa có LLM.
+        if "llm_key" not in {row[1] for row in self._db.execute("PRAGMA table_info(exchanges)")}:
+            self._db.execute("ALTER TABLE exchanges ADD COLUMN llm_key TEXT")
         self._thread = threading.Thread(target=self._run, name="echogate-log", daemon=True)
         self._thread.start()
 
@@ -216,6 +221,7 @@ class Recorder:
             "cache": exchange.cache,
             "ttfb_ms": exchange.ttfb_ms,
             "duration_ms": exchange.duration_ms,
+            "llm_key": exchange.llm_key,
         }
         for side, body in (("request", exchange.request), ("response", exchange.response)):
             text, state = render_body(body, self.max_body_bytes, self._masker)

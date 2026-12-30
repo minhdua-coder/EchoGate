@@ -119,8 +119,9 @@ function showCache(cache) {
   $("cache-all").setAttribute("aria-checked", cache.enabled);
   $("cache-all").disabled = false;
   $("cache-size").textContent =
-    `${cache.enabled ? "Đang bật" : "Đang tắt cho tất cả"}, đã lưu ${number.format(cache.entries)} kết quả (${bytes(cache.bytes)})`;
-  $("clear").disabled = !cache.entries;
+    `${cache.enabled ? "Đang bật" : "Đang tắt cho tất cả"}, đã lưu ${number.format(cache.entries)} kết quả (${bytes(cache.bytes)})`
+    + (cache.edited ? `, trong đó ${number.format(cache.edited)} là output đã sửa` : "");
+  $("clear").disabled = cache.entries === cache.edited;
   $("routes").classList.toggle("off", !cache.enabled);
   const routes = Object.entries(cache.routes);
   if (!$("routes").children.length) {
@@ -158,8 +159,9 @@ $("clear").onclick = async () => {
   }
   disarmClear();
   try {
-    const { deleted } = await api("cache", { method: "DELETE" });
-    toast(`Đã xoá ${number.format(deleted)} kết quả`);
+    const { deleted, edited } = await api("cache", { method: "DELETE" });
+    toast(`Đã xoá ${number.format(deleted)} kết quả`
+      + (edited ? `, giữ lại ${number.format(edited)} output đã sửa` : ""));
     await loadCache();
   } catch (error) {
     report(error);
@@ -220,6 +222,7 @@ function row(log) {
   const open = el("button", { type: "button", className: "open" },
     el("span", { className: "path", textContent: `${log.method} ${target(log)}` }),
     el("span", { className: "meta" }, status,
+      ...(log.llm ? [el("span", { textContent: "LLM" })] : []),
       el("span", { textContent: CACHE[log.cache], className: log.cache === "hit" ? "hit" : "" }),
       el("span", { textContent: ms(log.duration_ms) }),
       el("span", { textContent: time(log.started_at) })));
@@ -399,6 +402,87 @@ function highlighted(text) {
   return [...out, text.slice(position)];
 }
 
+/* ---- Copy input và sửa output của LLM ---- */
+
+const DAY = 86400;
+const TTLS = [["1 ngày", DAY], ["7 ngày", 7 * DAY], ["30 ngày", 30 * DAY], ["Không hết hạn", null]];
+const DEFAULT_TTL = 2;
+const drafts = new Map(); // Output đang nhập dở theo id log, để lỡ đóng chi tiết cũng không mất.
+
+function action(textContent, run, className = "") {
+  const button = el("button", { type: "button", textContent, className });
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await run();
+    } catch (error) {
+      report(error);
+    }
+    button.disabled = false;
+  };
+  return button;
+}
+
+function outputNote(llm) {
+  if (llm.edited) {
+    const until = llm.expires_at
+      ? `tới ${new Date(llm.expires_at * 1000).toLocaleString("vi-VN", { hour12: false })}` : "không hết hạn";
+    return `Đang trả output đã sửa cho input này, ${until}.`;
+  }
+  if (llm.output == null) return "Chưa có output đọc được, hãy dán output vào đây.";
+  if (llm.source === "log" && llm.output.includes("***")) {
+    return "Output lấy từ log, chỗ *** là phần đã bị che.";
+  }
+  return "Output hiện tại của LLM. Sửa hoặc dán output mới rồi lưu.";
+}
+
+function llmSection(log, llm) {
+  const section = el("section", { id: "llm" });
+  const path = `logs/${log.id}/llm`;
+  const show = (fresh) => {
+    drafts.delete(log.id);
+    section.replaceWith(llmSection(log, fresh));
+    loadCache().catch(() => {});
+  };
+  section.append(
+    el("h3", { textContent: `LLM ${llm.model}` }),
+    el("p", { className: "muted", textContent: "Input gốc, không che và không cắt. Dán vào agent chat để làm thay." }),
+    el("div", { className: "actions" },
+      action("Copy input", () => copy(llm.input), "primary"),
+      action("Copy JSON gốc", () => copy(llm.raw))));
+  if (!llm.editable) return section;
+
+  const area = el("textarea", { id: "output", rows: 10, spellcheck: false,
+    value: drafts.get(log.id) ?? llm.output ?? "" });
+  area.oninput = () => drafts.set(log.id, area.value);
+  const ttl = el("select", {}, ...TTLS.map(([textContent]) => el("option", { textContent })));
+  ttl.setAttribute("aria-label", "Giữ trong cache");
+  ttl.selectedIndex = DEFAULT_TTL;
+  section.append(
+    el("label", { htmlFor: "output", textContent: "Output" }),
+    el("p", { className: "muted", textContent: outputNote(llm) }),
+    ...(llm.only_text ? [] : [el("p", { className: "bad",
+      textContent: "Output gốc có gọi tool. Bản lưu ở đây chỉ gồm chữ, không gọi tool." })]),
+    ...(llm.active ? [] : [el("p", { className: "bad",
+      textContent: "Cache của dịch vụ này đang tắt, output đã lưu chỉ được dùng khi bật lại." })]),
+    area,
+    el("div", { className: "actions" }, ttl,
+      action("Lưu vào cache", async () => {
+        const fresh = await api(path, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: area.value, ttl: TTLS[ttl.selectedIndex][1] }),
+        });
+        show(fresh);
+        toast("Đã lưu, lần gọi sau với input này sẽ nhận output mới");
+      }, "primary"),
+      ...(llm.edited ? [action("Bỏ output đã sửa", async () => {
+        show(await api(path, { method: "DELETE" }));
+        toast("Đã bỏ, lần gọi sau sẽ gọi lại LLM");
+      })] : [])));
+  return section;
+}
+
 let opened = 0;
 let openedHere = false; // Mở bằng cách bấm trong danh sách, nên lùi một bước là về danh sách.
 async function openFromHash() {
@@ -406,8 +490,13 @@ async function openFromHash() {
   const turn = ++opened;
   if (!Number.isSafeInteger(id) || id <= 0) return $("detail").close();
   let log;
+  let llm = [];
   try {
     log = await api(`logs/${id}`);
+    if (log.llm) {
+      llm = [await api(`logs/${id}/llm`).then((found) => llmSection(log, found), (error) =>
+        el("p", { className: "muted", textContent: error.message }))];
+    }
   } catch (error) {
     report(error);
     if (turn === opened) history.replaceState(null, "", location.pathname);
@@ -422,6 +511,7 @@ async function openFromHash() {
       el("p", { className: "path" }, ...highlighted(`${log.method} ${target(log)}`)),
       el("p", { className: isBad(log) ? "bad" : "muted", textContent: line }),
       el("p", { className: "muted", textContent: when })),
+    ...llm,
     ...parts(log).map(([title, { text, note }]) => {
       const head = el("div", { className: "part-head" },
         el("div", {}, el("h3", { textContent: title }),

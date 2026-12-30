@@ -9,10 +9,11 @@ import anyio.to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, RedirectResponse
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 
-from .cache import Cache
+from .cache import Cache, Entry
 from .config import Config
+from .llm import Call, OutputError, build_reply, check_output, editable, input_text, read_output
 from .logs import LogReader
 
 _UI = Path(__file__).parent / "ui"
@@ -35,6 +36,11 @@ _UI_HEADERS = {
 
 class Switch(BaseModel):
     enabled: StrictBool
+
+
+class NewOutput(BaseModel):
+    text: str
+    ttl: Annotated[float, Field(gt=0, le=10 * 365 * 24 * 3600)] | None  # None: không hết hạn
 
 
 def admin_router(config: Config, cache: Cache) -> APIRouter:
@@ -89,7 +95,65 @@ def admin_router(config: Config, cache: Cache) -> APIRouter:
     ) -> dict[str, object]:
         if (row := await anyio.to_thread.run_sync(logs.get, id)) is None:
             raise HTTPException(404, "Không có dòng log này.")
+        row["llm"] = row.pop("llm_key") is not None
         return row
+
+    async def llm_log(
+        logs: Logs, id: Annotated[int, PathParam(ge=0, lt=2**63)]
+    ) -> tuple[dict[str, object], Call, Entry | None]:
+        row = await anyio.to_thread.run_sync(logs.get, id)
+        if row is None or row["llm_key"] is None:
+            raise HTTPException(404, "Không có lần gọi LLM này.")
+        call, entry = await cache.llm_call(row["llm_key"])
+        if call is None:
+            raise HTTPException(410, "Input gốc đã bị xoá, vì quá 7 ngày hoặc để lấy chỗ.")
+        return row, call, entry
+
+    LlmLog = Annotated[tuple[dict[str, object], Call, Entry | None], Depends(llm_log)]
+
+    @router.get("/logs/{id}/llm")
+    async def llm_details(found: LlmLog) -> dict[str, object]:
+        row, call, entry = found
+        output, source = None, None
+        if entry:
+            output, source = read_output(call, entry.text()), "cache"
+        elif row["response_body_state"] == "full" and row["status"] == 200:
+            output, source = read_output(call, row["response_body"]), "log"
+        route = config.routes.get(row["route"])
+        return {
+            "model": call.model,
+            "stream": bool(call.stream),
+            "input": input_text(call),
+            "raw": call.body.decode("utf-8", "replace"),
+            "editable": editable(call),
+            "output": output and output.text,
+            "only_text": output is None or output.only_text,
+            "source": source if output else None,
+            "edited": entry is not None and entry.edited,
+            "expires_at": entry and entry.expires_at,
+            "active": route is not None and cache.active(route, "POST"),
+        }
+
+    @router.put("/logs/{id}/llm")
+    async def edit_output(found: LlmLog, new: NewOutput) -> dict[str, object]:
+        row, call, _ = found
+        if not editable(call):
+            raise HTTPException(409, "Kiểu gọi này không có output dạng chữ để sửa.")
+        try:
+            headers, body = build_reply(call, check_output(call, new.text))
+        except OutputError as exc:
+            raise HTTPException(422, str(exc)) from None
+        headers.append((b"x-echogate-edited", b"1"))
+        if not await cache.edit(row["llm_key"], headers, body, new.ttl):
+            raise HTTPException(507, "Cache đã đầy, hãy tăng max_total_bytes trong cấu hình.")
+        return await llm_details(await llm_log(reader(), row["id"]))
+
+    @router.delete("/logs/{id}/llm")
+    async def remove_output(found: LlmLog) -> dict[str, object]:
+        """Lần gọi sau với input này sẽ gọi lại LLM."""
+        row, *_ = found
+        await cache.remove(row["llm_key"])
+        return await llm_details(await llm_log(reader(), row["id"]))
 
     @router.get("/stats")
     async def stats(logs: Logs) -> dict[str, object]:
@@ -122,8 +186,9 @@ def admin_router(config: Config, cache: Cache) -> APIRouter:
         return await cache_status()
 
     @router.delete("/cache")
-    async def clear_cache() -> dict[str, int]:
-        return {"deleted": await cache.clear()}
+    async def clear_cache(everything: bool = False) -> dict[str, int]:
+        deleted = await cache.clear(everything)
+        return {"deleted": deleted, "edited": (await cache.stats())["edited"]}
 
     @router.get("", include_in_schema=False)
     async def add_slash() -> RedirectResponse:

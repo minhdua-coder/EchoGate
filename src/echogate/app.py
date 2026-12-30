@@ -8,7 +8,8 @@ from fastapi import FastAPI
 
 from .admin import admin_router
 from .cache import Cache
-from .config import Config
+from .config import LITELLM_URL, Config
+from .litellm_route import LiteLLMTransport
 from .proxy import HttpProxy
 from .recorder import Recorder
 
@@ -20,6 +21,7 @@ def create_app(config: Config) -> FastAPI:
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=100),
         # Client dùng chung cho mọi người dùng nên không được nhớ cookie.
         cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
+        mounts={LITELLM_URL: LiteLLMTransport()},
     )
 
     recorder = Recorder(config.log) if config.log.enabled else None

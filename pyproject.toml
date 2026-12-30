@@ -9,8 +9,12 @@ dependencies = ["fastapi>=0.115", "httpx>=0.28,<1", "uvicorn[standard]>=0.34"]
 [project.scripts]
 echogate = "echogate.__main__:main"
 
+[project.optional-dependencies]
+litellm = ["litellm>=1.114.2,<2"]  # Chỉ cần khi có route upstream = "litellm".
+
 [dependency-groups]
-dev = ["pytest>=8", "ruff"]
+# SDK chính thức, để test đúng những gì ứng dụng thật nhận được.
+dev = ["anthropic>=2.23", "echogate[litellm]", "google-genai>=3.12", "openai>=3.74", "pytest>=8", "ruff"]
 
 [build-system]
 requires = ["hatchling"]

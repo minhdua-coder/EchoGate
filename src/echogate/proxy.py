@@ -3,7 +3,7 @@
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from urllib.parse import unquote_to_bytes
+from urllib.parse import unquote, unquote_to_bytes
 
 import anyio
 import httpx
@@ -14,6 +14,7 @@ from starlette.types import Receive, Scope, Send
 from .cache import Cache, Entry, cache_control, lifetime, request_key, resource_key
 from .config import Route
 from .headers import request_headers, response_headers
+from .llm import Call, StreamEnd, parse_call, plain_encoding, read_output, stored_headers
 from .masking import Masker
 from .recorder import Captured, Exchange, Recorder
 
@@ -21,6 +22,7 @@ logger = logging.getLogger("echogate")
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 _CACHE_HEADER = b"x-echogate-cache"
+_MAX_LLM_INPUT = 32 * 1024 * 1024  # Prompt có thể kèm ảnh, PDF.
 
 Fail = Callable[[int, str, str], Awaitable[None]]
 
@@ -45,6 +47,16 @@ async def _read_up_to(body: AsyncIterator[bytes], limit: int) -> tuple[bytes, bo
         if len(data) > limit:
             return bytes(data), False
     return bytes(data), True
+
+
+def _is_complete(call: Call, headers: httpx.Headers, body: bytes) -> bool:
+    """LLM có thể trả 200 rồi báo lỗi giữa chừng, bản như vậy không được cache."""
+    try:
+        text = httpx.Response(200, headers=headers, content=body).text
+    except httpx.DecodingError:
+        return False
+    output = read_output(call, text)
+    return output is not None and output.complete
 
 
 async def _chain(head: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
@@ -137,20 +149,32 @@ class HttpProxy:
         headers = request_headers(scope["headers"])
         body = self._request_body(request, exchange.request)
 
-        key = None
+        key = call = None
         control = cache_control(request.headers.get("cache-control", ""))
-        if self._cache.active(route, request.method) and "no-store" not in control:
+        cacheable = self._cache.active(route, request.method) and "no-store" not in control
+        if cacheable or (route.llm and request.method == "POST"):
+            limit = self._cache.max_entry_bytes
+            if route.llm:
+                limit = max(limit, _MAX_LLM_INPUT)
             head, complete = b"", True
             if body is not None:
                 try:
-                    head, complete = await _read_up_to(body, self._cache.max_entry_bytes)
+                    head, complete = await _read_up_to(body, limit)
                 except ClientDisconnect:
                     exchange.error = "client_disconnected"
                     return
                 body = _chain(head, body)
-            if complete:
+            if complete and route.llm:
+                call = parse_call(
+                    request.method, unquote(path.decode("latin-1")), query.decode("latin-1"), head
+                )
+                cacheable = cacheable and call is not None
+            if complete and cacheable:
                 key = request_key(route, request.method, target, headers, head)
                 exchange.cache = "miss"
+                if call:
+                    exchange.llm_key = key
+                    await self._cache.remember_input(key, call)
         if key and not (
             "no-cache" in control
             or control.get("max-age") == "0"
@@ -166,7 +190,7 @@ class HttpProxy:
         upstream_request = httpx.Request(
             request.method,
             base.copy_with(raw_path=target),
-            headers=headers,
+            headers=plain_encoding(headers) if route.llm else headers,
             content=body,
             extensions={
                 "target": target,  # Gửi đúng từng byte client gửi, httpx không mã hoá lại.
@@ -198,7 +222,13 @@ class HttpProxy:
         exchange.error = "client_disconnected"
 
         resource = resource_key(route, path)
-        ttl = lifetime(upstream.status_code, upstream.headers, self._cache.ttl_for(route))
+        ttl = self._cache.ttl_for(route)
+        if not route.llm:
+            ttl = lifetime(upstream.status_code, upstream.headers, ttl)
+        elif upstream.status_code != 200:
+            ttl = 0
+        # Với LLM, header như Cache-Control và Set-Cookie của nhà cung cấp là dành cho trình duyệt
+        # và tường lửa của họ, không nói gì về câu trả lời, nên không dùng để quyết định.
         # Bản sao để lưu cache, None khi không lưu hoặc đã lưu xong.
         copy = bytearray() if key and ttl > 0 else None
         length = upstream.headers.get("content-length")
@@ -207,7 +237,14 @@ class HttpProxy:
             nonlocal copy
             if copy is not None:
                 data, copy = bytes(copy), None
-                await self._cache.put(key, resource, reply_headers, data, ttl)
+                kept = reply_headers
+                if call:
+                    if not _is_complete(call, upstream.headers, data):
+                        return
+                    kept = stored_headers(reply_headers)
+                await self._cache.put(key, resource, kept, data, ttl)
+
+        ending = StreamEnd(call if upstream.status_code == 200 else None)
 
         async def reply() -> AsyncIterator[bytes]:
             nonlocal copy
@@ -220,6 +257,9 @@ class HttpProxy:
                     elif str(len(copy)) == length:
                         # Lưu trước khi gửi đoạn cuối, để client hỏi lại ngay là có cache.
                         await store()
+                if ending.seen(chunk):
+                    await store()
+                    exchange.error = None  # Ứng dụng ngắt từ đây trở đi cũng đã nhận đủ.
                 yield chunk
             await store()
             exchange.error = None
@@ -232,13 +272,17 @@ class HttpProxy:
             upstream=route.upstream,
             route=route.name,
         )
+        if route.llm:
+            # Cookie của tường lửa trước LLM. Ứng dụng gửi lại nó sẽ thành một người gọi khác.
+            reply_headers = [(n, v) for n, v in reply_headers if n != b"set-cookie"]
         response.raw_headers = exchange.response.headers = [
             *reply_headers,
             *([(_CACHE_HEADER, b"miss")] if key else []),
         ]
         try:
             if (
-                request.method not in _SAFE_METHODS
+                not route.llm
+                and request.method not in _SAFE_METHODS
                 and request.method not in route.cache_methods
                 and upstream.status_code < 400
             ):
