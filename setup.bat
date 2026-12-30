@@ -68,7 +68,7 @@ exit /b 0
 :install_failed
 echo.
 echo [LOI] pip khong cai duoc thu vien. Dang hoi thu kho thu vien de tim ly do...
-"%VENV_PY%" -m pip download -vv --retries 0 --timeout 10 --no-deps --disable-pip-version-check -d .venv\pip-test fastapi > .venv\pip-test.log 2>&1
+"%VENV_PY%" -m pip download -vv --no-input --retries 0 --timeout 10 --no-deps --disable-pip-version-check -d .venv\pip-test fastapi > .venv\pip-test.log 2>&1
 if errorlevel 1 goto index_failed
 echo       Van tai duoc fastapi, vay loi nam o thu vien neu ten o tren.
 goto failed
@@ -77,7 +77,7 @@ goto failed
 findstr /C:"Looking in" /C:"Fetched page" /C:"Could not fetch URL" /C:"Ignoring indexes" /C:"connection broken" .venv\pip-test.log
 echo.
 echo       pip khong lay duoc goi nao tu kho thu vien, ke ca fastapi.
-echo       - 403 hoac 407: mang hoac proxy dang chan. 404: kho khong co goi nay.
+echo       - 401: kho can dang nhap, tai khoan thieu hoac sai. 403 hoac 407: bi tu choi hoac bi chan. 404: kho khong co goi nay.
 echo       - Co dong "Fetched page": nhan duoc trang web nhung khong co goi, thuong la trang chan.
 echo       - May cong ty thuong phai dung kho noi bo. Hoi IT dia chi kho PyPI noi bo, roi chay:
 echo           .venv\Scripts\python -m pip config --site set global.index-url DIA_CHI_KHO
