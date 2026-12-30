@@ -12,6 +12,7 @@ from .config import LITELLM_URL, Config
 from .litellm_route import LiteLLMTransport
 from .proxy import HttpProxy
 from .recorder import Recorder
+from .remote_ui import RemoteUI, RemoteUIAccess
 
 
 def create_app(config: Config) -> FastAPI:
@@ -52,6 +53,9 @@ def create_app(config: Config) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    app.include_router(admin_router(config, cache))
+    remote_ui = RemoteUI(config.ui_url) if config.ui_url else None
+    if remote_ui:
+        app.add_middleware(RemoteUIAccess, ui=remote_ui)
+    app.include_router(admin_router(config, cache, remote_ui))
     app.mount("/", HttpProxy(config.routes, client, cache, recorder))
     return app

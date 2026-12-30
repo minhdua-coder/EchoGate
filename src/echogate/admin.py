@@ -16,8 +16,14 @@ from .config import Config
 from .curl import NoCurl, build_curl
 from .llm import Call, OutputError, build_reply, check_output, editable, input_text, read_output
 from .logs import LogReader
+from .remote_ui import RemoteUI
 
-_UI = Path(__file__).parent / "ui"
+_UI = next(
+    folder
+    # Khi đóng gói, thư mục ui/ ở gốc repo được chép vào trong gói (xem pyproject.toml).
+    for folder in (Path(__file__).parent / "ui", Path(__file__).parents[2] / "ui")
+    if folder.is_dir()
+)
 # Khai báo kiểu tại đây vì trên Windows, kiểu của .js lấy từ registry và có thể sai.
 _FILES = {
     "": ("index.html", "text/html"),
@@ -44,7 +50,7 @@ class NewOutput(BaseModel):
     ttl: Annotated[float, Field(gt=0, le=10 * 365 * 24 * 3600)] | None  # None: không hết hạn
 
 
-def admin_router(config: Config, cache: Cache) -> APIRouter:
+def admin_router(config: Config, cache: Cache, remote_ui: RemoteUI | None) -> APIRouter:
     logs = LogReader(config.log.path) if config.log.enabled else None
 
     def check_host(request: Request, response: Response) -> None:
@@ -210,6 +216,12 @@ def admin_router(config: Config, cache: Cache) -> APIRouter:
     @router.get("", include_in_schema=False)
     async def add_slash() -> RedirectResponse:
         return RedirectResponse("/_echogate/")
+
+    @router.get("/ui", include_in_schema=False)
+    async def open_remote_ui(request: Request) -> Response:
+        if remote_ui is None:
+            raise HTTPException(404, 'Giao diện ngoài đang tắt trong cấu hình (ui_url = "").')
+        return remote_ui.open(request)
 
     def serve(path: str, name: str, media_type: str) -> None:
         @router.get(f"/{path}")

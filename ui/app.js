@@ -42,15 +42,99 @@ const ERRORS = {
 const result = (log) =>
   [log.status, log.error && (ERRORS[log.error] ?? log.error)].filter(Boolean).join(" ") || "–";
 
-async function api(path, options = {}) {
+/* ---- Kết nối với cổng ---- */
+
+// Trang này chạy ở hai nơi: trong cổng tại /_echogate/, hoặc trên GitHub Pages và gọi về cổng trên
+// máy. Ở GitHub Pages, cổng trao địa chỉ và khoá qua phần # khi người dùng mở trang từ cổng.
+const INSIDE = location.pathname.startsWith("/_echogate/");
+const link = INSIDE ? null : findLink();
+
+function gateOrigin(text) {
+  try {
+    const url = new URL(text);
+    const local = ["127.0.0.1", "localhost"].includes(url.hostname);
+    return local && /^https?:$/.test(url.protocol) ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function findLink() {
+  const given = new URLSearchParams(location.hash.slice(1));
+  if (given.has("key")) {
+    history.replaceState(null, "", location.pathname);
+    const gate = gateOrigin(given.get("gate"));
+    if (gate) {
+      // Khoá chỉ nằm trong tab này. localStorage thì mọi trang GitHub Pages cùng tài khoản đọc được.
+      sessionStorage.setItem("echogate", JSON.stringify({ gate, key: given.get("key") }));
+      localStorage.setItem("echogate-address", gate);
+    }
+  }
+  return JSON.parse(sessionStorage.getItem("echogate"));
+}
+
+let refused = false; // Khoá không còn đúng, vì cổng đã khởi động lại.
+function askToConnect(why) {
+  const show = () => {
+    $("bookmark").textContent = `${gateOrigin($("address").value) ?? "http://127.0.0.1:8080"}/_echogate/ui`;
+  };
+  $("connect-why").textContent = why;
+  $("address").value = localStorage.getItem("echogate-address") ?? "http://127.0.0.1:8080";
+  $("address").oninput = () => {
+    $("address").setCustomValidity("");
+    show();
+  };
+  show();
+  $("connect").hidden = false;
+}
+$("connect-form").onsubmit = (event) => {
+  event.preventDefault();
+  const gate = gateOrigin($("address").value);
+  if (!gate) {
+    $("address").setCustomValidity("Địa chỉ phải là 127.0.0.1 hoặc localhost, ví dụ http://127.0.0.1:8080");
+    $("address").reportValidity();
+    return;
+  }
+  localStorage.setItem("echogate-address", gate);
+  // Còn output nhập dở trong tab này thì mở cổng ở tab khác.
+  if (refused) open(`${gate}/_echogate/`, "_blank", "noopener");
+  else location.href = `${gate}/_echogate/`;
+};
+
+async function showOffline() {
+  let text = "Mất kết nối với cổng, đang thử lại…";
+  if (link) {
+    // Trình duyệt cũ không biết tên quyền này và báo lỗi.
+    const permission = await navigator.permissions?.query({ name: "loopback-network" }).catch(() => null);
+    if (permission?.state === "denied") {
+      text = "Trình duyệt đang chặn trang này gọi tới cổng. Bấm biểu tượng bên trái thanh địa chỉ để cho phép,"
+        + ` hoặc dùng ${link.gate}/_echogate/`;
+    } else if (permission?.state === "prompt") {
+      text = "Hãy chọn Cho phép khi trình duyệt hỏi quyền truy cập cổng trên máy này.";
+    }
+  }
+  if ($("offline").textContent !== text) $("offline").textContent = text;
+  $("offline").hidden = false;
+}
+
+async function api(path, { headers, ...options } = {}) {
+  if (refused) throw Object.assign(new Error("Cần mở lại giao diện từ cổng."), { shown: true });
   let response;
   try {
-    response = await fetch(path, options);
+    response = link
+      ? await fetch(`${link.gate}/_echogate/${path}`, {
+        ...options, headers: { ...headers, "x-echogate-key": link.key },
+      })
+      : await fetch(path, { ...options, headers });
   } catch (error) {
-    if (error.name !== "AbortError") $("offline").hidden = false;
+    if (error.name !== "AbortError") await showOffline();
     throw error;
   }
   $("offline").hidden = true;
+  if (link && response.status === 401) {
+    refused = true;
+    askToConnect("Cổng đã khởi động lại nên cần mở lại giao diện từ cổng. Nội dung đang nhập dở vẫn còn trong tab này.");
+  }
   if (!response.ok) {
     const { detail } = await response.json().catch(() => ({}));
     const text = typeof detail === "string" ? detail : `Cổng trả lỗi ${response.status}.`;
@@ -218,11 +302,12 @@ async function collect({ before, after }, signal, onItems) {
 }
 
 function row(log) {
-  const status = el("span", { textContent: result(log), className: isBad(log) ? "bad" : "" });
+  const status = el("span", { textContent: result(log), className: isBad(log) ? "status bad" : "status" });
   const open = el("button", { type: "button", className: "open" },
-    el("span", { className: "path", textContent: `${log.method} ${target(log)}` }),
+    el("span", { className: "path" },
+      el("b", { textContent: log.method }), ` ${target(log)}`),
     el("span", { className: "meta" }, status,
-      ...(log.llm ? [el("span", { textContent: "LLM" })] : []),
+      ...(log.llm ? [el("span", { textContent: "LLM", className: "tag" })] : []),
       el("span", { textContent: CACHE[log.cache], className: log.cache === "hit" ? "hit" : "" }),
       el("span", { textContent: ms(log.duration_ms) }),
       el("span", { textContent: time(log.started_at) })));
@@ -579,9 +664,19 @@ async function refresh() {
   if ($("live").checked && !loading) await addNew();
 }
 
-(async function poll() {
+async function poll() {
   await refresh().catch(() => {});
-  setTimeout(poll, POLL_MS);
-})();
-reload();
-openFromHash();
+  if (!refused) setTimeout(poll, POLL_MS);
+}
+
+if (INSIDE || link) {
+  $("main").hidden = false;
+  $("gate").textContent = link ? link.gate.replace(/^https?:\/\//, "") : location.host;
+  // Trang trên GitHub Pages chỉ gọi được cổng qua hai tên này.
+  $("remote").hidden = !INSIDE || !gateOrigin(location.origin);
+  poll();
+  reload();
+  openFromHash();
+} else {
+  askToConnect("Trang này đọc log từ cổng EchoGate đang chạy trên máy của bạn. Log đi thẳng từ cổng tới trình duyệt, không qua GitHub.");
+}

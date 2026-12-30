@@ -16,7 +16,7 @@ Trên Windows, chỉ cần Python, không cần uv: bấm đúp `setup.bat` đ�
 
 Mỗi route trong `echogate.toml` ứng với một dịch vụ. Ứng dụng chỉ cần đổi địa chỉ gốc, ví dụ `https://api.github.com` thành `http://127.0.0.1:8080/github`.
 
-Mở <http://127.0.0.1:8080/_echogate/> để xem log và bật tắt cache.
+Mở <http://127.0.0.1:8080/_echogate/> để xem log và bật tắt cache, hoặc <http://127.0.0.1:8080/_echogate/ui> để dùng giao diện mới nhất trên GitHub Pages.
 
 ## HTTPS
 
@@ -46,7 +46,7 @@ https_port = 8443
 
 ## Trang web
 
-`/_echogate/` chạy ngay trong cổng, không cần cài thêm gì:
+`/_echogate/` chạy ngay trong cổng, không cần cài thêm gì. Cùng giao diện đó còn có trên GitHub Pages, xem [bên dưới](#giao-diện-trên-github-pages).
 
 - **Tìm log** trong đường dẫn, header và nội dung hai chiều, không phân biệt hoa thường; lọc theo dịch vụ, trạng thái cache hoặc chỉ xem lỗi. Từ khoá được tìm nguyên cụm.
 - **Copy** cả dòng log, hoặc riêng từng header, body.
@@ -58,6 +58,22 @@ https_port = 8443
 Log hiển thị là bản đã che, trừ input gốc của LLM. Trang chỉ mở được bằng `localhost`, địa chỉ IP hoặc đúng `host` trong cấu hình; tên miền khác bị từ chối để trang web lạ không đọc được log.
 
 API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `before`, `after`, `limit`), `GET /_echogate/logs/<id>`, `GET /_echogate/logs/<id>/curl`, `GET`, `PUT` và `DELETE /_echogate/logs/<id>/llm`, `GET /_echogate/stats`.
+
+## Giao diện trên GitHub Pages
+
+Giao diện nằm riêng trong thư mục `ui/`. Mỗi lần `ui/` thay đổi trên `main`, workflow `pages.yml` đưa nó lên GitHub Pages, nên sửa giao diện không cần cập nhật hay khởi động lại cổng. Log đi thẳng từ cổng tới trình duyệt trên cùng máy, không qua GitHub.
+
+**Bật một lần:** *Settings > Pages > Source: GitHub Actions*, rồi chạy lại workflow trong tab *Actions*.
+
+**Mở:** `http://127.0.0.1:<port>/_echogate/ui`, hoặc nút *Mở bản GitHub Pages* trong trang của cổng. Edge và Chrome hỏi quyền truy cập mạng cục bộ ở lần đầu, chọn *Cho phép*. Cổng khởi động lại thì mở lại bằng địa chỉ này.
+
+- Cổng chỉ nhận lời gọi từ trang khác khi đúng địa chỉ `ui_url` **và** có khoá. Khoá chỉ được trao khi bạn tự mở giao diện từ cổng, nằm trong phần `#` của địa chỉ, chỉ được giữ trong tab đó và đổi mỗi lần cổng khởi động. Mọi trang GitHub Pages của một tài khoản có chung origin, nên chỉ xét origin là chưa đủ.
+- Ai đẩy được code lên `main` cũng đổi được trang này, và trang đọc được log khi bạn mở nó. Đặt `ui_url = ""` trong `[server]` để tắt, trang trong cổng vẫn dùng bình thường.
+- Bản fork đặt `ui_url` là địa chỉ GitHub Pages của mình.
+- Mạng hoặc trình duyệt chặn GitHub Pages hay quyền truy cập mạng cục bộ thì dùng `/_echogate/`.
+- Trên GitHub Pages, giao diện có thể mới hơn cổng đang chạy. Khi sửa `ui/`, đừng coi một API mới là chắc chắn có.
+
+**Sửa giao diện trên máy:** đặt `ui_url = "http://localhost:5500/"`, chạy `python -m http.server 5500 -d ui`, rồi mở `/_echogate/ui`.
 
 ## Hành vi
 
@@ -191,7 +207,9 @@ uv run ruff check
 - `litellm_route.py`: route `upstream = "litellm"`
 - `logs.py`: tìm và đọc log
 - `curl.py`: dựng lệnh curl từ một dòng log
-- `admin.py`, `ui/`: trang web và API dưới `/_echogate`
+- `admin.py`: API dưới `/_echogate`
+- `remote_ui.py`: cho giao diện trên GitHub Pages gọi API
+- `ui/`: trang web, dùng chung cho cổng và GitHub Pages
 - `server.py`: nghe HTTP và HTTPS cùng lúc
 - `certs.py`: tạo chứng chỉ HTTPS
 - `app.py`: ghép thành ứng dụng FastAPI

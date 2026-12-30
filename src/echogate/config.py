@@ -19,6 +19,8 @@ LITELLM_URL = "http://litellm.invalid"
 DEFAULT_TLS_CERT = "certs/echogate.crt"
 DEFAULT_TLS_KEY = "certs/echogate.key"
 
+DEFAULT_UI_URL = "https://minhdua-coder.github.io/EchoGate/"
+
 
 class ConfigError(ValueError):
     pass
@@ -132,6 +134,7 @@ class Config:
     https_port: int | None = None  # None: chỉ nghe HTTP
     tls_cert: str = DEFAULT_TLS_CERT
     tls_key: str = DEFAULT_TLS_KEY
+    ui_url: str = DEFAULT_UI_URL  # "": chỉ dùng trang web nằm trong cổng
 
     def __post_init__(self) -> None:
         port = self.https_port
@@ -142,6 +145,24 @@ class Config:
         for key in ("tls_cert", "tls_key"):
             if not isinstance(getattr(self, key), str) or not getattr(self, key):
                 raise ConfigError(f"[server]: {key} phải là đường dẫn file")
+        _check_ui_url(self.ui_url)
+
+
+def _check_ui_url(value: object) -> None:
+    if value == "":
+        return
+    url = urlsplit(value) if isinstance(value, str) else None
+    # http chỉ dành cho lúc sửa giao diện ngay trên máy.
+    local = url is not None and url.hostname in ("127.0.0.1", "localhost")
+    if (
+        url is None
+        or not url.hostname
+        or not (url.scheme == "https" or (url.scheme == "http" and local))
+        or url.query
+        or url.fragment
+        or url.username is not None
+    ):
+        raise ConfigError('[server]: ui_url phải là địa chỉ https:// của giao diện, hoặc ""')
 
 
 _ROUTE_KEYS = {
@@ -157,7 +178,9 @@ def _reject_unknown(where: str, given: dict, allowed: set[str]) -> None:
 def parse_config(data: dict) -> Config:
     _reject_unknown("cấu hình", data, {"server", "log", "cache", "routes"})
     server = data.get("server", {})
-    _reject_unknown("[server]", server, {"host", "port", "https_port", "tls_cert", "tls_key"})
+    _reject_unknown(
+        "[server]", server, {"host", "port", "https_port", "tls_cert", "tls_key", "ui_url"}
+    )
     log = data.get("log", {})
     _reject_unknown("[log]", log, {"enabled", "path", "max_body_bytes", "mask"})
     cache = data.get("cache", {})

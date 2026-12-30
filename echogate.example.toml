@@ -3,6 +3,8 @@ host = "127.0.0.1"
 port = 8080
 # Bỏ dấu # để nhận thêm HTTPS ở cổng này, HTTP vẫn chạy như cũ. Chạy https.bat trước để tạo chứng chỉ.
 # https_port = 8443
+# Giao diện trên GitHub Pages được phép đọc log khi bạn mở nó từ cổng. Đặt "" để tắt hẳn.
+# ui_url = "https://minhdua-coder.github.io/EchoGate/"
 
 # Ghi request và response vào SQLite. Password, token và khoá được che trước khi ghi.
 [log]

@@ -48,6 +48,8 @@ def main() -> None:
         server_header=False,
         date_header=False,
     )
+    if config.ui_url:
+        logging.info("Giao diện: http://127.0.0.1:%d/_echogate/ui", config.port)
     server = GateServer(settings, config.https_port, tls)
     try:
         server.run()
