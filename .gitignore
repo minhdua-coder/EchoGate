@@ -5,6 +5,7 @@ __pycache__/
 dist/
 *.egg-info/
 echo*.db
+/echogate-files/
 echo*.db-*
 /echogate.toml
 /certs/

@@ -11,8 +11,10 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from .azure_blob import blob_path, download_key, is_download, replayed
 from .cache import Cache, Entry, cache_control, lifetime, request_key, resource_key
 from .config import LITELLM_URL, Route
+from .files import StoredFile
 from .headers import ORIGIN_ONLY, request_headers, response_headers
 from .llm import Call, StreamEnd, parse_call, plain_encoding, read_output, stored_headers
 from .masking import Masker
@@ -151,10 +153,14 @@ class HttpProxy:
         headers = request_headers(scope["headers"])
         body = self._request_body(request, exchange.request)
 
-        key = call = None
+        key = call = download = None
         control = cache_control(request.headers.get("cache-control", ""))
         cacheable = self._cache.active(route, request.method) and "no-store" not in control
-        if cacheable or (route.llm and request.method == "POST"):
+        if route.azure_blob:
+            if cacheable and is_download(request.method, path, query):
+                key = download_key(route, path, query, headers)
+                exchange.cache = "miss"
+        elif cacheable or (route.llm and request.method == "POST"):
             limit = self._cache.max_entry_bytes
             if route.llm:
                 limit = max(limit, _MAX_LLM_INPUT)
@@ -182,10 +188,18 @@ class HttpProxy:
             or control.get("max-age") == "0"
             or "no-cache" in request.headers.get("pragma", "").lower()
         ):
-            if entry := await self._cache.get(key):
+            if route.azure_blob:
+                if stored := await self._cache.files.get(key):
+                    await self._reply_from_file(stored, exchange, scope, receive, send)
+                    return
+            elif entry := await self._cache.get(key):
                 await self._reply_from_cache(entry, exchange, scope, receive, send)
                 return
 
+        blob = blob_path(path) if route.azure_blob else None
+        writes = request.method not in _SAFE_METHODS and request.method not in route.cache_methods
+        if blob and key:
+            download = self._cache.files.download(key, route.name, blob)
         started = time.perf_counter()
         # Tạo Request trực tiếp thay vì qua client.build_request để httpx không thêm
         # User-Agent, Accept-Encoding hay cookie của người dùng khác.
@@ -208,6 +222,7 @@ class HttpProxy:
             # Lấy từ chính request sắp gửi, nên có cả Host và Transfer-Encoding do httpx thêm.
             origin = f"{base.scheme}://{base.netloc.decode('ascii')}"
             exchange.sent = origin + target.decode("latin-1"), upstream_request.headers.raw
+        upstream = None
         try:
             upstream = await self._client.send(upstream_request, stream=True)
         except ClientDisconnect:
@@ -218,6 +233,13 @@ class HttpProxy:
             logger.warning("route %s: %s (%r)", route.name, message, exc)
             await fail(status, code, message)
             return
+        finally:
+            if upstream is None and blob:
+                with anyio.CancelScope(shield=True):
+                    if download:
+                        await download.close()
+                    if writes:  # Đứt giữa chừng thì không biết Azure đã ghi hay chưa.
+                        await self._cache.files.forget(route.name, blob)
 
         exchange.ttfb_ms = (time.perf_counter() - started) * 1000
         exchange.status = upstream.status_code
@@ -226,15 +248,17 @@ class HttpProxy:
 
         resource = resource_key(route, path)
         ttl = self._cache.ttl_for(route)
-        if not route.llm:
+        length = upstream.headers.get("content-length")
+        if blob:
+            pass  # File được lưu riêng, bên dưới.
+        elif not route.llm:
             ttl = lifetime(upstream.status_code, upstream.headers, ttl)
         elif upstream.status_code != 200:
             ttl = 0
         # Với LLM, header như Cache-Control và Set-Cookie của nhà cung cấp là dành cho trình duyệt
         # và tường lửa của họ, không nói gì về câu trả lời, nên không dùng để quyết định.
         # Bản sao để lưu cache, None khi không lưu hoặc đã lưu xong.
-        copy = bytearray() if key and ttl > 0 else None
-        length = upstream.headers.get("content-length")
+        copy = bytearray() if key and ttl > 0 and not blob else None
 
         async def store() -> None:
             nonlocal copy
@@ -253,6 +277,8 @@ class HttpProxy:
             nonlocal copy
             async for chunk in upstream.aiter_raw():
                 exchange.response.add(chunk)
+                if download:
+                    await download.add(chunk)
                 if copy is not None:
                     copy += chunk
                     if len(copy) > self._cache.max_entry_bytes:
@@ -283,12 +309,14 @@ class HttpProxy:
             *([(_CACHE_HEADER, b"miss")] if key else []),
         ]
         try:
-            if (
-                not route.llm
-                and request.method not in _SAFE_METHODS
-                and request.method not in route.cache_methods
-                and upstream.status_code < 400
-            ):
+            if blob:
+                # 412 là khi các đoạn đã lưu thuộc bản cũ, còn Azure đã có bản mới.
+                if writes or (request.method == "GET" and upstream.status_code in (404, 412)):
+                    await self._cache.files.forget(route.name, blob)
+                if download and upstream.status_code in (200, 206) and length:
+                    if int(length) <= self._cache.files.max_total_bytes:
+                        await download.begin(upstream.status_code, reply_headers, int(length), ttl)
+            elif not route.llm and writes and upstream.status_code < 400:
                 # Vừa ghi vào tài nguyên này thì bản đọc đã lưu không còn đúng.
                 await self._cache.forget(resource)
             await response(scope, receive, send)
@@ -299,7 +327,33 @@ class HttpProxy:
             exchange.error = "upstream_disconnected"
         finally:
             with anyio.CancelScope(shield=True):
+                if download:
+                    await download.close()
                 await upstream.aclose()
+
+    async def _reply_from_file(
+        self, stored: StoredFile, exchange: Exchange, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        exchange.cache, exchange.status = "hit", stored.status
+        exchange.error = "client_disconnected"
+
+        async def reply() -> AsyncIterator[bytes]:
+            async for chunk in stored.chunks():
+                exchange.response.add(chunk)
+                yield chunk
+            exchange.error = None
+
+        kept = replayed(stored.headers, scope["headers"])
+        response = StreamingResponse(reply(), stored.status)
+        response.raw_headers = exchange.response.headers = [
+            *((name, value) for name, value in kept if name not in _NOT_REPLAYED),
+            (b"age", b"%d" % stored.age),
+            (_CACHE_HEADER, b"hit"),
+        ]
+        try:
+            await response(scope, receive, send)
+        finally:
+            stored.file.close()
 
     async def _reply_from_cache(
         self, entry: Entry, exchange: Exchange, scope: Scope, receive: Receive, send: Send

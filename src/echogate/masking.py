@@ -16,7 +16,8 @@ MASK = "***"
 # So khớp trên tên đã bỏ dấu ngăn cách và viết thường: X-Api-Key -> xapikey.
 _CONTAINS = (
     "password", "passwd", "passphrase", "secret", "credential", "authorization", "cookie",
-    "apikey", "privatekey", "accesskey", "authkey", "subscriptionkey", "signature",
+    "apikey", "privatekey", "accesskey", "accountkey", "encryptionkey",
+    "authkey", "subscriptionkey", "signature",
 )  # fmt: skip
 # Chỉ so phần đuôi, để max_tokens, token_type hay prompt_tokens không bị che.
 _ENDS = ("token", "pwd", "auth", "jwt", "otp")
@@ -27,6 +28,7 @@ _SECRET_VALUES = re.compile(
     r"""
     (?P<keep>\b(?:[Bb]earer\s+(?=[\w.~+/=-]{8})|Basic\s+(?=[A-Za-z0-9+/=]{12})))[\w.~+/=-]+
     | (?P<user>://[^\s/:@]*:)[^\s/@]+(?=@)
+    | (?<=[?&;]sig=)[\w%+/=-]+  # Link SAS của Azure nằm trong header hoặc nội dung.
     | \beyJ[\w-]{8,}\.[\w.-]+
     | \b(?:sk|pk|rk)[-_][\w-]{12,}
     | \b(?:gh[pousr]_|github_pat_|glpat-|hf_|xox[a-z]-|npm_)[\w-]{10,}

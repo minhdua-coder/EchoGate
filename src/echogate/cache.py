@@ -16,6 +16,7 @@ import anyio.to_thread
 import httpx
 
 from .config import CacheConfig, Route
+from .files import FileStore
 from .headers import RawHeaders
 from .llm import Call, key_headers
 
@@ -27,7 +28,7 @@ T = TypeVar("T")
 # nên người dùng này không bao giờ nhận kết quả của người dùng khác. Các header dưới đây không
 # ảnh hưởng tới kết quả, hoặc đổi theo từng request; nếu upstream nói ngược lại qua Vary thì
 # phản hồi không được lưu.
-_NOT_IN_KEY = frozenset(
+NOT_IN_KEY = frozenset(
     {
         b"user-agent", b"content-length", b"cache-control", b"pragma",
         b"request-id", b"x-request-id", b"x-correlation-id", b"postman-token",
@@ -87,7 +88,7 @@ def _hash(*parts: object) -> str:
 def request_key(route: Route, method: str, target: bytes, headers: RawHeaders, body: bytes) -> str:
     if route.llm:
         headers = key_headers(headers)
-    kept = sorted((n.lower(), v) for n, v in headers if n.lower() not in _NOT_IN_KEY)
+    kept = sorted((n.lower(), v) for n, v in headers if n.lower() not in NOT_IN_KEY)
     digest = hashlib.sha256(body).hexdigest()
     return _hash(route.name, route.upstream, method, target, kept, digest)
 
@@ -115,7 +116,7 @@ def lifetime(status: int, headers: httpx.Headers, ttl: float) -> float:
     if headers.get("content-type", "").lower().startswith("text/event-stream"):
         return 0
     vary = {name.strip().lower().encode() for name in headers.get("vary", "").split(",")}
-    if b"*" in vary or vary & _NOT_IN_KEY:
+    if b"*" in vary or vary & NOT_IN_KEY:
         return 0
 
     control = cache_control(headers.get("cache-control", ""))
@@ -142,6 +143,10 @@ class Cache:
         self._max_total_bytes = config.max_total_bytes
         self._path = config.path
         self._lock = threading.Lock()
+        # File tải từ Azure Blob nằm ngoài SQLite. None: không có route nào cần.
+        self.files: FileStore | None = None
+        if any(route.azure_blob for route in routes.values()):
+            self.files = FileStore(config.files_path, config.files_max_total_bytes)
 
     def active(self, route: Route, method: str) -> bool:
         return self.enabled and self.routes[route.name] and method in route.cache_methods
@@ -167,9 +172,13 @@ class Cache:
             )
         self._bytes = self._total("entries")
         self._input_bytes = self._total("llm_inputs")
+        if self.files:
+            self.files.open()
 
     def close(self) -> None:
         self._db.close()
+        if self.files:
+            self.files.close()
 
     async def get(self, key: str) -> Entry | None:
         return await self._run(lambda: self._get(key))
@@ -196,7 +205,8 @@ class Cache:
                 self._input_bytes = 0
             return self._delete("1" if everything else "edited = 0")
 
-        return await anyio.to_thread.run_sync(self._locked, work)
+        deleted = await anyio.to_thread.run_sync(self._locked, work)
+        return deleted + (await self.files.clear() if self.files else 0)
 
     async def llm_call(self, key: str) -> tuple[Call | None, Entry | None]:
         """Input đã lưu và kết quả còn hạn của nó."""
@@ -214,7 +224,12 @@ class Cache:
         return await anyio.to_thread.run_sync(self._locked, lambda: self._delete("key = ?", key))
 
     async def stats(self) -> dict[str, int]:
-        return await anyio.to_thread.run_sync(self._locked, self._stats)
+        stats = await anyio.to_thread.run_sync(self._locked, self._stats)
+        if self.files:
+            count, size = await self.files.stats()
+            stats["entries"] += count
+            stats["bytes"] += size
+        return stats
 
     async def _run(self, work: Callable[[], T]) -> T | None:
         try:
@@ -300,9 +315,7 @@ class Cache:
 
     def _remember_input(self, key: str, call: Call) -> None:
         now, size = time.time(), len(call.body)
-        if self._db.execute(
-            "UPDATE llm_inputs SET used_at = ? WHERE key = ?", (now, key)
-        ).rowcount:
+        if self._db.execute("UPDATE llm_inputs SET used_at = ? WHERE key = ?", (now, key)).rowcount:
             return
         if size > self._max_total_bytes:
             return

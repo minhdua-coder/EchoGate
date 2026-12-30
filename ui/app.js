@@ -224,7 +224,7 @@ function showCache(cache) {
     const row = $("routes").children[index];
     row.querySelector(".switch").setAttribute("aria-checked", route.enabled);
     row.querySelector("p").textContent = route.methods.length
-      ? `${route.methods.join(", ")}, giữ ${number.format(route.ttl)} giây`
+      ? `${route.methods.join(", ")}, giữ ${route.ttl % DAY ? `${number.format(route.ttl)} giây` : `${number.format(route.ttl / DAY)} ngày`}`
       : "Không có method nào được cache";
   });
 }

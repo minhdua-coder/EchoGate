@@ -102,6 +102,8 @@ def build_curl(log: dict[str, Any], route: Route | None, original: str | None) -
         notes.append(f"Thay {PLACEHOLDER} bằng giá trị thật ở header {', '.join(secret)}.")
         if "authorization" in secret:
             notes.append("Nếu ứng dụng không dùng Bearer thì sửa cả chữ đó.")
+    if route is not None and route.azure_blob and "sig=" in url:
+        notes.append(f"Chữ ký SAS (sig) đã bị che thành {MASK}, lấy lại từ connection string.")
     if MASK in url or any(MASK in header for header in headers):
         notes.append(f"Chỗ {MASK} trong địa chỉ hoặc header đã bị che, cần điền lại.")
     if original is None and body and MASK in body:

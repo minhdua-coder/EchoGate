@@ -16,6 +16,9 @@ _ROUTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 # thật (RFC 2606), nên lỡ không được chặn lại thì cũng không gửi nhầm đi đâu.
 LITELLM_URL = "http://litellm.invalid"
 
+# File trên Blob ít khi đổi và tải lại thì chậm, nên giữ lâu hơn hẳn HTTP thường.
+AZURE_BLOB_TTL = 30 * 24 * 3600.0
+
 DEFAULT_TLS_CERT = "certs/echogate.crt"
 DEFAULT_TLS_KEY = "certs/echogate.key"
 
@@ -40,6 +43,7 @@ class Route:
     cache_ttl: float | None = None  # None: theo [cache] ttl
     cache_methods: tuple[str, ...] | None = None  # None: GET, hoặc lời gọi sinh nội dung nếu là LLM
     llm: bool = False
+    azure_blob: bool = False
 
     def __post_init__(self) -> None:
         if not _ROUTE_NAME.fullmatch(self.name):
@@ -48,6 +52,15 @@ class Route:
             raise ConfigError(f"route {self.name}: upstream phải là chuỗi")
         if not isinstance(self.llm, bool):
             raise ConfigError(f"route {self.name}: llm phải là true hoặc false")
+        if not isinstance(self.azure_blob, bool):
+            raise ConfigError(f"route {self.name}: azure_blob phải là true hoặc false")
+        if self.azure_blob:
+            if self.llm or self.upstream == "litellm":
+                raise ConfigError(f"route {self.name}: chỉ chọn một trong azure_blob và llm")
+            if self.cache_methods is not None:
+                raise ConfigError(f"route {self.name}: azure_blob không dùng cache_methods")
+            if self.cache_ttl is None:
+                object.__setattr__(self, "cache_ttl", AZURE_BLOB_TTL)
         if self.upstream == "litellm":
             if importlib.util.find_spec("litellm") is None:
                 raise ConfigError(
@@ -76,7 +89,7 @@ class Route:
         if methods is None:
             methods = ("POST",) if self.llm else ("GET",)
         if not isinstance(methods, (list, tuple)) or not all(m in ("GET", "POST") for m in methods):
-            raise ConfigError(f"route {self.name}: cache_methods chỉ nhận \"GET\" và \"POST\"")
+            raise ConfigError(f'route {self.name}: cache_methods chỉ nhận "GET" và "POST"')
         object.__setattr__(self, "cache_methods", tuple(methods))
         object.__setattr__(self, "upstream", self.upstream.rstrip("/"))
 
@@ -110,15 +123,19 @@ class CacheConfig:
     ttl: float = 300.0
     max_entry_bytes: int = 2 * 1024 * 1024
     max_total_bytes: int = 256 * 1024 * 1024
+    files_path: str = "echogate-files"  # thư mục chứa file tải từ Azure Blob
+    files_max_total_bytes: int = 10 * 1024 * 1024 * 1024
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
             raise ConfigError("[cache]: enabled phải là true hoặc false")
         if not isinstance(self.path, str) or not self.path:
             raise ConfigError("[cache]: path phải là đường dẫn file")
+        if not isinstance(self.files_path, str) or not self.files_path:
+            raise ConfigError("[cache]: files_path phải là đường dẫn thư mục")
         if not _is_positive(self.ttl):
             raise ConfigError("[cache]: ttl phải là số dương")
-        for key in ("max_entry_bytes", "max_total_bytes"):
+        for key in ("max_entry_bytes", "max_total_bytes", "files_max_total_bytes"):
             value = getattr(self, key)
             if not isinstance(value, int) or not _is_positive(value):
                 raise ConfigError(f"[cache]: {key} phải là số nguyên dương")
@@ -167,6 +184,7 @@ def _check_ui_url(value: object) -> None:
 
 _ROUTE_KEYS = {
     "upstream", "connect_timeout", "read_timeout", "cache", "cache_ttl", "cache_methods", "llm",
+    "azure_blob",
 }  # fmt: skip
 
 
@@ -185,7 +203,17 @@ def parse_config(data: dict) -> Config:
     _reject_unknown("[log]", log, {"enabled", "path", "max_body_bytes", "mask"})
     cache = data.get("cache", {})
     _reject_unknown(
-        "[cache]", cache, {"enabled", "path", "ttl", "max_entry_bytes", "max_total_bytes"}
+        "[cache]",
+        cache,
+        {
+            "enabled",
+            "path",
+            "ttl",
+            "max_entry_bytes",
+            "max_total_bytes",
+            "files_path",
+            "files_max_total_bytes",
+        },
     )
     routes = {}
     for name, values in data.get("routes", {}).items():

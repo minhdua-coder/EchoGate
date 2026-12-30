@@ -1,6 +1,6 @@
 # EchoGate
 
-Cổng trung gian đứng giữa ứng dụng và các dịch vụ bên ngoài. Bản hiện tại có: **chuyển tiếp HTTP có streaming**, nhận cả **HTTPS**, **ghi log**, **cache**, **LLM** (Microsoft Foundry và các dịch vụ khác) và **trang web** để xem log, bật tắt cache, sửa output của LLM.
+Cổng trung gian đứng giữa ứng dụng và các dịch vụ bên ngoài. Bản hiện tại có: **chuyển tiếp HTTP có streaming**, nhận cả **HTTPS**, **ghi log**, **cache**, **LLM** (Microsoft Foundry và các dịch vụ khác), **Azure Blob Storage** có lưu file, và **trang web** để xem log, bật tắt cache, sửa output của LLM.
 
 ## Chạy
 
@@ -189,6 +189,34 @@ Input gốc được lưu **không che** trong `echogate-cache.db`, 7 ngày kể
 
 **LiteLLM:** nếu cần một địa chỉ kiểu OpenAI cho nhiều nhà cung cấp, chạy `uv sync --extra litellm` (Windows: `.venv\Scripts\python -m pip install "litellm<2"`) rồi khai báo `upstream = "litellm"`. Route này nhận `POST /v1/chat/completions` với `model` theo cách đặt tên của LiteLLM, ví dụ `azure_ai/<deployment>`. Khoá lấy từ `Authorization` của ứng dụng, không có thì lấy từ biến môi trường của cổng; địa chỉ Foundry đặt ở `AZURE_AI_API_BASE`.
 
+## Azure Blob Storage
+
+File đã tải qua cổng được lưu xuống ổ đĩa. Lần sau tải lại, cổng trả file đó mà không gọi Azure.
+
+**1. `echogate.toml`:** thay tên tài khoản, không dán khoá hay SAS vào đây.
+
+```toml
+[routes.blob]
+upstream = "https://<ten-tai-khoan>.blob.core.windows.net"
+azure_blob = true
+```
+
+**2. Ứng dụng:** trong connection string, chỉ đổi phần `BlobEndpoint`, giữ nguyên `SharedAccessSignature` và các phần khác:
+
+```
+BlobEndpoint=http://127.0.0.1:8080/blob/;QueueEndpoint=...;SharedAccessSignature=...
+```
+
+Phải là `127.0.0.1`, không phải `localhost`: với `localhost`, SDK .NET hiểu nhầm `blob` là tên container. Connection string dùng `AccountKey` thì không chạy qua cổng được, vì chữ ký được tính theo địa chỉ; hãy dùng loại có `SharedAccessSignature`.
+
+- **Được lưu:** tải file (`GET`), kể cả khi SDK chia file lớn thành nhiều đoạn; mỗi đoạn là một mục. Liệt kê, xem thuộc tính, kiểm tra file có tồn tại, tải lên và xoá luôn gọi Azure.
+- **Thời hạn:** 30 ngày, đổi bằng `cache_ttl` (giây) của route. `Cache-Control` đặt trên blob không được dùng.
+- **File bị sửa:** ghi hoặc xoá qua cổng thì bản đã lưu bị bỏ ngay. Sửa thẳng trên Azure thì cổng không biết và vẫn trả bản cũ tới khi hết hạn, bấm *Xoá cache*, hoặc request có `Cache-Control: no-cache`.
+- **SAS mới:** file đã lưu vẫn dùng được, vì SAS không nằm trong khoá cache. Ngược lại, cổng không kiểm tra SAS khi trả file đã lưu: ai gọi được cổng cũng lấy được, kể cả khi SAS đã hết hạn.
+- **Nơi lưu:** thư mục `echogate-files`, tối đa 10 GB, đầy thì bỏ file lâu không dùng nhất. Đổi bằng `files_path` và `files_max_total_bytes` trong `[cache]`. File được lưu nguyên văn, không mã hoá.
+- **Log:** chữ ký `sig` luôn được ghi thành `***`.
+- **Link SAS** trỏ thẳng tới `blob.core.windows.net` hoặc địa chỉ khác thì không đi qua cổng. Sao chép blob mà địa chỉ nguồn là địa chỉ của cổng sẽ lỗi, vì Azure không gọi được `127.0.0.1`.
+
 ## Giới hạn
 
 - Cổng chưa có xác thực và mặc định chỉ nghe ở `127.0.0.1`. Đừng mở ra mạng ngoài: ai vào được cổng cũng xem được log.
@@ -212,6 +240,8 @@ uv run ruff check
 - `masking.py`: che password, token
 - `recorder.py`: ghi log vào SQLite
 - `cache.py`: khoá, thời hạn và nơi lưu cache
+- `azure_blob.py`: nhận ra lượt tải file từ Azure Blob
+- `files.py`: lưu file đã tải xuống ổ đĩa
 - `llm.py`: đọc input, output và dựng lại phản hồi của LLM
 - `litellm_route.py`: route `upstream = "litellm"`
 - `logs.py`: tìm và đọc log
