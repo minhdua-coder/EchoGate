@@ -63,7 +63,7 @@ class LogReader:
             # Đặt cuối cùng để chỉ đọc nội dung của những dòng đã qua các điều kiện trên.
             where.append(
                 "contains(:text, path, query, method, status, error, request_headers,"
-                " request_body, response_headers, response_body)"
+                " request_body, response_headers, response_body, sent_url, sent_headers)"
             )
         sql = f"SELECT {_SUMMARY} FROM exchanges WHERE {' AND '.join(where)}"
         sql += " ORDER BY id DESC LIMIT :limit"
@@ -100,6 +100,7 @@ class LogReader:
             **row,
             "request_headers": json.loads(row["request_headers"]),
             "response_headers": json.loads(row["response_headers"]),
+            "sent_headers": row["sent_headers"] and json.loads(row["sent_headers"]),
         }
 
     def stats(self, hours: int = 24) -> dict[str, object]:

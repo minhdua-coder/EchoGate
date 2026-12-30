@@ -16,7 +16,8 @@ def make(route=UP, original=None, **changes):
     log = {
         "id": 7, "method": "POST", "path": "/up/a", "query": "", "error": None, "cache": "miss",
         "request_headers": [["host", "127.0.0.1:8080"], ["content-type", "application/json"]],
-        "request_body": '{"a": 1}', "request_body_state": "full", **changes,
+        "request_body": '{"a": 1}', "request_body_state": "full",
+        "sent_url": None, "sent_headers": None, **changes,
     }  # fmt: skip
     return build_curl(log, route, original)
 

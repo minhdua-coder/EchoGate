@@ -49,6 +49,7 @@ https_port = 8443
 `/_echogate/` chạy ngay trong cổng, không cần cài thêm gì. Cùng giao diện đó còn có trên GitHub Pages, xem [bên dưới](#giao-diện-trên-github-pages).
 
 - **Tìm log** trong đường dẫn, header và nội dung hai chiều, không phân biệt hoa thường; lọc theo dịch vụ, trạng thái cache hoặc chỉ xem lỗi. Từ khoá được tìm nguyên cụm.
+- **Request cổng gửi tới dịch vụ**: địa chỉ đầy đủ và header thật, ghi lại đúng lúc gửi.
 - **Copy** cả dòng log, hoặc riêng từng header, body.
 - **Copy curl** của request như cổng đã gửi tới dịch vụ, với địa chỉ thật thay cho `127.0.0.1`. Có bản cho Command Prompt và bản cho bash, không có bản cho PowerShell. Khoá không được lưu trong log nên phải tự điền vào chỗ `THAY_KHOA_VAO_DAY`. Body quá dài so với giới hạn 8191 ký tự của Command Prompt thì trang cho tải thành file để lệnh đọc từ thư mục Downloads.
 - **Bật tắt cache** cho tất cả hoặc từng dịch vụ, và xoá cache. Giống lệnh ở phần Cache, trạng thái bật tắt trở về theo cấu hình khi khởi động lại.
@@ -104,6 +105,7 @@ sqlite3 echogate.db "SELECT request_body, response_body FROM exchanges WHERE id 
 - `cache`: `hit` (trả từ cache, `ttfb_ms` để trống), `miss` (đã tìm nhưng không có, phải gọi upstream), `bypass` (không dùng cache).
 - `error` là mã ở bảng trên, hoặc `client_disconnected`, `upstream_disconnected`, `internal_error`.
 - `request_body_state` và `response_body_state`: `full`, `empty`, `truncated` (chỉ có phần đầu, theo `max_body_bytes`), `binary` (không phải văn bản, không lưu nội dung), `encoded` (nén kiểu không đọc được như `br`, `zstd`, không lưu nội dung).
+- `sent_url`, `sent_headers` là địa chỉ và header cổng thực sự gửi tới dịch vụ, còn `path`, `query`, `request_headers` là những gì ứng dụng gửi tới cổng. Body hai bên giống hệt nhau. Để trống khi trả từ cache, gọi qua LiteLLM hoặc dòng log có từ bản cũ.
 - `started_at` là giờ UTC.
 
 Trước khi ghi, cổng thay bằng `***`:
