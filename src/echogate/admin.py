@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from .cache import Cache, Entry
 from .config import Config
+from .curl import NoCurl, build_curl
 from .llm import Call, OutputError, build_reply, check_output, editable, input_text, read_output
 from .logs import LogReader
 
@@ -154,6 +155,22 @@ def admin_router(config: Config, cache: Cache) -> APIRouter:
         row, *_ = found
         await cache.remove(row["llm_key"])
         return await llm_details(await llm_log(reader(), row["id"]))
+
+    @router.get("/logs/{id}/curl")
+    async def curl_command(
+        logs: Logs, id: Annotated[int, PathParam(ge=0, lt=2**63)]
+    ) -> dict[str, object]:
+        if (row := await anyio.to_thread.run_sync(logs.get, id)) is None:
+            raise HTTPException(404, "Không có dòng log này.")
+        original = None
+        if row["llm_key"] is not None:
+            call, _ = await cache.llm_call(row["llm_key"])
+            if call is not None:
+                original = call.body.decode("utf-8", "replace")
+        try:
+            return build_curl(row, config.routes.get(row["route"]), original)
+        except NoCurl as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @router.get("/stats")
     async def stats(logs: Logs) -> dict[str, object]:

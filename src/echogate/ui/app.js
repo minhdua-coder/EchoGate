@@ -483,6 +483,29 @@ function llmSection(log, llm) {
   return section;
 }
 
+function download({ name, text }) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/octet-stream" }));
+  el("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function curlSection({ notes, cmd, bash }) {
+  const files = cmd.file ?? bash.file;
+  return el("section", { id: "curl" },
+    el("h3", { textContent: "curl gửi thẳng tới dịch vụ" }),
+    el("p", { className: "muted", textContent: "Dán vào Command Prompt (cmd), không phải PowerShell. Bản bash dùng cho Git Bash, macOS, Linux." }),
+    ...(notes.length ? [el("ul", { className: "notes" },
+      ...notes.map((textContent) => el("li", { textContent })))] : []),
+    ...(files ? [el("p", { className: "notes", textContent:
+      `Bấm Tải body trước: ${cmd.file && !bash.file ? "bản cmd" : "lệnh"} đọc body từ ${files.name} trong thư mục Downloads.` })] : []),
+    el("div", { className: "actions" },
+      action("Copy curl (cmd)", () => copy(cmd.command), "primary"),
+      action("Copy curl (bash)", () => copy(bash.command)),
+      ...(files ? [action("Tải body", async () => download(files))] : [])),
+    el("details", {}, el("summary", { textContent: "Xem lệnh cmd" }),
+      el("pre", { textContent: cmd.command })));
+}
+
 let opened = 0;
 let openedHere = false; // Mở bằng cách bấm trong danh sách, nên lùi một bước là về danh sách.
 async function openFromHash() {
@@ -491,8 +514,11 @@ async function openFromHash() {
   if (!Number.isSafeInteger(id) || id <= 0) return $("detail").close();
   let log;
   let llm = [];
+  let curl;
   try {
     log = await api(`logs/${id}`);
+    curl = await api(`logs/${id}/curl`).then(curlSection, (error) =>
+      el("p", { className: "muted", textContent: error.message }));
     if (log.llm) {
       llm = [await api(`logs/${id}/llm`).then((found) => llmSection(log, found), (error) =>
         el("p", { className: "muted", textContent: error.message }))];
@@ -512,6 +538,7 @@ async function openFromHash() {
       el("p", { className: isBad(log) ? "bad" : "muted", textContent: line }),
       el("p", { className: "muted", textContent: when })),
     ...llm,
+    curl,
     ...parts(log).map(([title, { text, note }]) => {
       const head = el("div", { className: "part-head" },
         el("div", {}, el("h3", { textContent: title }),

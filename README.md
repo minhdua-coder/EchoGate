@@ -50,13 +50,14 @@ https_port = 8443
 
 - **Tìm log** trong đường dẫn, header và nội dung hai chiều, không phân biệt hoa thường; lọc theo dịch vụ, trạng thái cache hoặc chỉ xem lỗi. Từ khoá được tìm nguyên cụm.
 - **Copy** cả dòng log, hoặc riêng từng header, body.
+- **Copy curl** của request như cổng đã gửi tới dịch vụ, với địa chỉ thật thay cho `127.0.0.1`. Có bản cho Command Prompt và bản cho bash, không có bản cho PowerShell. Khoá không được lưu trong log nên phải tự điền vào chỗ `THAY_KHOA_VAO_DAY`. Body quá dài so với giới hạn 8191 ký tự của Command Prompt thì trang cho tải thành file để lệnh đọc từ thư mục Downloads.
 - **Bật tắt cache** cho tất cả hoặc từng dịch vụ, và xoá cache. Giống lệnh ở phần Cache, trạng thái bật tắt trở về theo cấu hình khi khởi động lại.
 - **Copy input và sửa output của LLM**, xem phần LLM.
 - **Số liệu 24 giờ qua:** số request, tỉ lệ trúng cache, độ trễ trung vị của dịch vụ và của cache.
 
 Log hiển thị là bản đã che, trừ input gốc của LLM. Trang chỉ mở được bằng `localhost`, địa chỉ IP hoặc đúng `host` trong cấu hình; tên miền khác bị từ chối để trang web lạ không đọc được log.
 
-API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `before`, `after`, `limit`), `GET /_echogate/logs/<id>`, `GET`, `PUT` và `DELETE /_echogate/logs/<id>/llm`, `GET /_echogate/stats`.
+API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `before`, `after`, `limit`), `GET /_echogate/logs/<id>`, `GET /_echogate/logs/<id>/curl`, `GET`, `PUT` và `DELETE /_echogate/logs/<id>/llm`, `GET /_echogate/stats`.
 
 ## Hành vi
 
@@ -189,6 +190,7 @@ uv run ruff check
 - `llm.py`: đọc input, output và dựng lại phản hồi của LLM
 - `litellm_route.py`: route `upstream = "litellm"`
 - `logs.py`: tìm và đọc log
+- `curl.py`: dựng lệnh curl từ một dòng log
 - `admin.py`, `ui/`: trang web và API dưới `/_echogate`
 - `server.py`: nghe HTTP và HTTPS cùng lúc
 - `certs.py`: tạo chứng chỉ HTTPS
