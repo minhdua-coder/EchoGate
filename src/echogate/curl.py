@@ -57,16 +57,21 @@ def _one_ascii_line(text: str) -> str:
 
 def build_curl(log: dict[str, Any], route: Route | None, original: str | None) -> dict[str, object]:
     """`original` là body chưa che, chỉ có với LLM."""
-    if route is None or log["error"] == "invalid_path":
+    sent = log["sent_url"] is not None
+    if not sent and (route is None or log["error"] == "invalid_path"):
         raise NoCurl("Request này không được chuyển tới dịch vụ nào nên không có lệnh curl.")
-    if route.upstream == LITELLM_URL:
+    if not sent and route.upstream == LITELLM_URL:
         raise NoCurl("LiteLLM gọi nhà cung cấp ngay trong cổng nên không có lệnh curl.")
 
-    url = route.upstream + log["path"].removeprefix(f"/{route.name}")
-    if url.count("/") == 2:
-        url += "/"
-    if log["query"]:
-        url += f"?{log['query']}"
+    if sent:
+        url = log["sent_url"]
+    else:
+        # Trả từ cache, hoặc log có từ trước khi cổng ghi lại request đã gửi: dựng theo cấu hình.
+        url = route.upstream + log["path"].removeprefix(f"/{route.name}")
+        if url.count("/") == 2:
+            url += "/"
+        if log["query"]:
+            url += f"?{log['query']}"
 
     state = "full" if original is not None else log["request_body_state"]
     body = original if original is not None else log["request_body"]
@@ -78,11 +83,11 @@ def build_curl(log: dict[str, Any], route: Route | None, original: str | None) -
     if log["cache"] == "hit":
         notes.append("Lần này cổng trả từ cache. Lệnh dưới đây sẽ gọi dịch vụ thật.")
     raw = [(n.encode("latin-1", "replace"), v.encode("latin-1", "replace"))
-           for n, v in log["request_headers"]]  # fmt: skip
+           for n, v in log["sent_headers" if sent else "request_headers"]]  # fmt: skip
     headers, secret, compressed = [], [], False
     for raw_name, raw_value in request_headers(raw):
         name, value = raw_name.decode("latin-1"), raw_value.decode("latin-1")
-        if raw_name == b"accept-encoding" and not route.llm:
+        if raw_name == b"accept-encoding" and (sent or not route.llm):
             compressed = value.strip().lower() not in ("", "identity")
         # Log giữ body đã giải nén.
         if raw_name in _OWN_HEADERS or (raw_name == b"content-encoding" and body is not None):

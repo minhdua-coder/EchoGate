@@ -41,7 +41,9 @@ CREATE TABLE IF NOT EXISTS exchanges (
     response_body TEXT,
     response_body_state TEXT NOT NULL,
     response_bytes INTEGER NOT NULL,
-    llm_key TEXT                        -- khoá cache của lần gọi LLM, NULL nếu không sửa được
+    llm_key TEXT,                       -- khoá cache của lần gọi LLM, NULL nếu không sửa được
+    sent_url TEXT,                      -- địa chỉ cổng đã gọi, NULL nếu không gửi đi
+    sent_headers TEXT                   -- header cổng đã gửi; body thì giống hệt request_body
 );
 CREATE INDEX IF NOT EXISTS exchanges_started_at ON exchanges (started_at);
 """
@@ -84,6 +86,7 @@ class Exchange:
     ttfb_ms: float | None = None
     duration_ms: float = field(default=0.0)
     llm_key: str | None = None
+    sent: tuple[str, RawHeaders] | None = None  # Địa chỉ và header đã gửi tới dịch vụ.
 
 
 def _decompress(data: bytes, limit: int) -> tuple[bytes, bool]:
@@ -149,9 +152,11 @@ class Recorder:
         self._db.execute("PRAGMA journal_mode = WAL")  # Đọc log được trong lúc đang ghi.
         self._db.execute("PRAGMA synchronous = NORMAL")
         self._db.executescript(_SCHEMA)
-        # File tạo từ bản chưa có LLM.
-        if "llm_key" not in {row[1] for row in self._db.execute("PRAGMA table_info(exchanges)")}:
-            self._db.execute("ALTER TABLE exchanges ADD COLUMN llm_key TEXT")
+        # File tạo từ bản cũ hơn.
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(exchanges)")}
+        for name in ("llm_key", "sent_url", "sent_headers"):
+            if name not in columns:
+                self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {name} TEXT")
         self._thread = threading.Thread(target=self._run, name="echogate-log", daemon=True)
         self._thread.start()
 
@@ -222,7 +227,14 @@ class Recorder:
             "ttfb_ms": exchange.ttfb_ms,
             "duration_ms": exchange.duration_ms,
             "llm_key": exchange.llm_key,
+            "sent_url": None,
+            "sent_headers": None,
         }
+        if exchange.sent:
+            url, headers = exchange.sent
+            address, mark, query = url.partition("?")
+            row["sent_url"] = self._masker.text(address) + mark + self._masker.query(query)
+            row["sent_headers"] = json.dumps(self._masker.headers(headers), ensure_ascii=False)
         for side, body in (("request", exchange.request), ("response", exchange.response)):
             text, state = render_body(body, self.max_body_bytes, self._masker)
             headers = self._masker.headers(body.headers)

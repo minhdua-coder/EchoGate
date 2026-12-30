@@ -10,6 +10,7 @@ import pytest
 
 from echogate.app import create_app
 from echogate.config import parse_config
+from echogate.recorder import _SCHEMA
 
 from .conftest import serve
 
@@ -143,3 +144,46 @@ def test_shutdown_flushes_and_disabled_writes_nothing(upstream, tmp_path):
         assert path.exists() == enabled
     with closing(sqlite3.connect(tmp_path / "True.db")) as db:
         assert db.execute("SELECT count(*) FROM exchanges").fetchone() == (50,)
+
+
+def test_what_was_sent_to_the_service(gate, rows, upstream):
+    seen = gate.post(
+        "/based/a%20b?q=1&api_key=LEAK",
+        content=iter([b"x"]),
+        headers={"Authorization": "Bearer LEAK", "X-Tenant": "acme", "Connection": "x-hop"}
+        | {"X-Hop": "1"},
+    ).json()
+    gate.get("/up/a")
+    gate.get("/up/a")
+    gate.get("/nope")
+    post, miss, hit, unknown = rows(4)
+    assert post["sent_url"] == f"{upstream.url}/v1/a%20b?q=1&api_key=***"
+    # Đúng những gì dịch vụ nhận được, chỉ khác phần bị che.
+    received = [[n, "***" if n == "authorization" else v] for n, v in seen["headers"]]
+    assert sorted(json.loads(post["sent_headers"])) == sorted(received)
+    assert ["host", upstream.url.removeprefix("http://")] in received
+    assert "x-hop" not in post["sent_headers"]
+    assert miss["sent_url"] == f"{upstream.url}/a"
+    assert hit["sent_url"] is hit["sent_headers"] is unknown["sent_url"] is None
+
+
+def test_old_log_file_is_upgraded(upstream, tmp_path):
+    path = tmp_path / "old.db"
+    old = _SCHEMA.split("    llm_key TEXT,")[0].rstrip().rstrip(",") + "\n);"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(old)
+        db.execute(
+            "INSERT INTO exchanges VALUES (1, '2026-12-30T00:00:00', 'up', 'GET', '/up/a',"
+            " '', 200, NULL, 'miss', 1, 1, '[]', NULL, 'empty', 0, '[]', NULL, 'empty', 0)"
+        )
+        db.commit()
+    config = parse_config(
+        {
+            "log": {"path": str(path)},
+            "cache": {"path": str(tmp_path / "cache.db")},
+            "routes": {"up": {"upstream": upstream.url}},
+        }
+    )
+    with serve(create_app(config)) as url, httpx.Client(base_url=url, trust_env=False) as client:
+        assert client.get("/_echogate/logs/1").json()["sent_headers"] is None
+        assert upstream.url in client.get("/_echogate/logs/1/curl").json()["bash"]["command"]

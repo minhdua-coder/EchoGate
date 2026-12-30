@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from .cache import Cache, Entry, cache_control, lifetime, request_key, resource_key
-from .config import Route
+from .config import LITELLM_URL, Route
 from .headers import ORIGIN_ONLY, request_headers, response_headers
 from .llm import Call, StreamEnd, parse_call, plain_encoding, read_output, stored_headers
 from .masking import Masker
@@ -203,6 +203,10 @@ class HttpProxy:
                 },
             },
         )
+        if route.upstream != LITELLM_URL:
+            # Lấy từ chính request sắp gửi, nên có cả Host và Transfer-Encoding do httpx thêm.
+            origin = f"{base.scheme}://{base.netloc.decode('ascii')}"
+            exchange.sent = origin + target.decode("latin-1"), upstream_request.headers.raw
         try:
             upstream = await self._client.send(upstream_request, stream=True)
         except ClientDisconnect:

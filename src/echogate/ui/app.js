@@ -374,9 +374,23 @@ const summary = (log) => [
   `${result(log)}, ${CACHE[log.cache]}, ${ms(log.duration_ms)}`,
   `${new Date(log.started_at).toLocaleString("vi-VN", { hour12: false })}`,
 ];
+/** Request ở phía dịch vụ, ghi lại lúc cổng gửi đi. */
+function sentText(log) {
+  if (log.sent_url) {
+    return {
+      text: `${log.method} ${log.sent_url}\n${headerText(log.sent_headers)}`,
+      note: log.error === "upstream_unreachable" ? "Không kết nối được nên dịch vụ chưa nhận"
+        : log.request_bytes ? "Body gửi đi giống hệt body ứng dụng gửi" : "Không có body",
+    };
+  }
+  if (log.cache === "hit") return { note: "Trả từ cache nên cổng không gửi gì đi" };
+  if (log.ttfb_ms == null && !/^upstream_/.test(log.error)) return { note: "Cổng không gửi request này đi" };
+  return { note: "Không có: log này được ghi bằng bản EchoGate cũ, hoặc được gọi qua LiteLLM" };
+}
 const parts = (log) => [
-  ["Request header", { text: headerText(log.request_headers) }],
-  ["Request body", bodyText(log, "request")],
+  ["Cổng gửi tới dịch vụ", sentText(log)],
+  ["Header ứng dụng gửi tới cổng", { text: headerText(log.request_headers) }],
+  ["Body ứng dụng gửi tới cổng", bodyText(log, "request")],
   ["Response header", { text: headerText(log.response_headers) }],
   ["Response body", bodyText(log, "response")],
 ];
