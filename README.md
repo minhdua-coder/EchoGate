@@ -12,6 +12,8 @@ uv run echogate
 curl http://127.0.0.1:8080/httpbin/get
 ```
 
+Trên Windows, chỉ cần Python, không cần uv: bấm đúp `setup.bat` để tạo `.venv`, kiểm tra và cài thư viện, rồi bấm đúp `run.bat` để chạy. Sau khi kéo code mới về, chạy lại `setup.bat` để cài thư viện mới thêm.
+
 Mỗi route trong `echogate.toml` ứng với một dịch vụ. Ứng dụng chỉ cần đổi địa chỉ gốc, ví dụ `https://api.github.com` thành `http://127.0.0.1:8080/github`.
 
 ## Hành vi
