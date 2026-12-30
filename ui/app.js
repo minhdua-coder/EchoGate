@@ -34,6 +34,8 @@ const ERRORS = {
   invalid_path: "đường dẫn không hợp lệ",
   unknown_route: "không có dịch vụ này",
   upstream_unreachable: "không kết nối được",
+  upstream_certificate: "không tin chứng chỉ của dịch vụ",
+  upstream_connect_timeout: "quá thời gian kết nối",
   upstream_timeout: "quá thời gian chờ",
   client_disconnected: "ứng dụng ngắt giữa chừng",
   upstream_disconnected: "dịch vụ ngắt giữa chừng",
@@ -464,16 +466,19 @@ function sentText(log) {
   if (log.sent_url) {
     return {
       text: `${log.method} ${log.sent_url}\n${headerText(log.sent_headers)}`,
-      note: log.error === "upstream_unreachable" ? "Không kết nối được nên dịch vụ chưa nhận"
-        : log.request_bytes ? "Body gửi đi giống hệt body ứng dụng gửi" : "Không có body",
+      note: log.request_bytes ? "Body gửi đi giống hệt body ứng dụng gửi" : "Không có body",
     };
   }
   if (log.cache === "hit") return { note: "Trả từ cache nên cổng không gửi gì đi" };
   if (log.ttfb_ms == null && !/^upstream_/.test(log.error)) return { note: "Cổng không gửi request này đi" };
   return { note: "Không có: log này được ghi bằng bản EchoGate cũ, hoặc được gọi qua LiteLLM" };
 }
+// Lỗi xảy ra lúc mở kết nối, trước khi gửi bất cứ gì của request.
+const neverSent = (log) => log.sent_url && /^upstream_(unreachable|certificate|connect_timeout)$/.test(log.error);
 const parts = (log) => [
-  ["Cổng gửi tới dịch vụ", sentText(log)],
+  neverSent(log)
+    ? ["CHƯA GỬI tới dịch vụ", { ...sentText(log), note: "Lỗi khi kết nối nên dịch vụ chưa nhận gì. Request dưới đây là cổng định gửi" }]
+    : ["Cổng gửi tới dịch vụ", sentText(log)],
   ["Header ứng dụng gửi tới cổng", { text: headerText(log.request_headers) }],
   ["Body ứng dụng gửi tới cổng", bodyText(log, "request")],
   ["Response header", { text: headerText(log.response_headers) }],

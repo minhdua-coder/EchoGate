@@ -4,7 +4,13 @@ version = "0.1.0"
 description = "Cổng trung gian cho HTTP, LLM và database"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["fastapi>=0.115", "httpx>=0.28,<1", "uvicorn[standard]>=0.34"]
+dependencies = [
+    "certifi",
+    "fastapi>=0.115",
+    "httpx>=0.28,<1",
+    "truststore>=0.10.1; sys_platform == 'win32'",
+    "uvicorn[standard]>=0.34",
+]
 
 [project.scripts]
 echogate = "echogate.__main__:main"

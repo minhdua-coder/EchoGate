@@ -87,9 +87,15 @@ Giao diện nằm riêng trong thư mục `ui/`. Mỗi lần `ui/` thay đổi t
 | --- | --- | --- |
 | 400 | `invalid_path` | Đường dẫn chứa `.` hoặc `..` |
 | 404 | `unknown_route` | Route không có trong cấu hình |
-| 502 | `upstream_unreachable` | Không kết nối được tới dịch vụ |
-| 504 | `upstream_timeout` | Dịch vụ không phản hồi kịp |
+| 502 | `upstream_unreachable` | Không kết nối được tới dịch vụ, `message` ghi rõ vì sao: DNS, proxy, bị từ chối... |
+| 502 | `upstream_certificate` | Không tin được chứng chỉ HTTPS của dịch vụ |
+| 502 | `upstream_disconnected` | Kết nối đứt sau khi đã mở, dịch vụ có thể đã nhận request |
+| 504 | `upstream_connect_timeout` | Quá hạn khi mở kết nối |
+| 504 | `upstream_timeout` | Dịch vụ không phản hồi kịp, có thể đã nhận request |
 
+Với `upstream_unreachable`, `upstream_certificate` và `upstream_connect_timeout`, request chắc chắn chưa được gửi tới dịch vụ.
+
+- Chứng chỉ HTTPS của dịch vụ luôn được kiểm tra. Trên Windows, cổng để Windows kiểm tra, nên tin cả CA mà công ty cài vào máy và tự tải chứng chỉ trung gian khi dịch vụ gửi thiếu. Hệ điều hành khác dùng danh sách `certifi`, hoặc file PEM trong biến môi trường `SSL_CERT_FILE`.
 - `GET /_echogate/health` trả `{"status": "ok"}`.
 
 ## Log
@@ -103,9 +109,9 @@ sqlite3 echogate.db "SELECT request_body, response_body FROM exchanges WHERE id 
 
 - `ttfb_ms` là thời gian tới lúc nhận header của upstream, `duration_ms` là tới lúc gửi xong phản hồi.
 - `cache`: `hit` (trả từ cache, `ttfb_ms` để trống), `miss` (đã tìm nhưng không có, phải gọi upstream), `bypass` (không dùng cache).
-- `error` là mã ở bảng trên, hoặc `client_disconnected`, `upstream_disconnected`, `internal_error`.
+- `error` là mã ở bảng trên, hoặc `client_disconnected`, `internal_error`. `upstream_disconnected` còn dùng khi đứt giữa lúc trả lời.
 - `request_body_state` và `response_body_state`: `full`, `empty`, `truncated` (chỉ có phần đầu, theo `max_body_bytes`), `binary` (không phải văn bản, không lưu nội dung), `encoded` (nén kiểu không đọc được như `br`, `zstd`, không lưu nội dung).
-- `sent_url`, `sent_headers` là địa chỉ và header cổng thực sự gửi tới dịch vụ, còn `path`, `query`, `request_headers` là những gì ứng dụng gửi tới cổng. Body hai bên giống hệt nhau. Để trống khi trả từ cache, gọi qua LiteLLM hoặc dòng log có từ bản cũ.
+- `sent_url`, `sent_headers` là địa chỉ và header cổng gửi tới dịch vụ (hoặc định gửi, nếu lỗi khi kết nối), còn `path`, `query`, `request_headers` là những gì ứng dụng gửi tới cổng. Body hai bên giống hệt nhau. Để trống khi trả từ cache, gọi qua LiteLLM hoặc dòng log có từ bản cũ.
 - `started_at` là giờ UTC.
 
 Trước khi ghi, cổng thay bằng `***`:
@@ -202,6 +208,7 @@ uv run ruff check
 - `config.py`: đọc cấu hình
 - `headers.py`: lọc header, viết lại redirect
 - `proxy.py`: chuyển tiếp và xử lý lỗi
+- `tls.py`: kiểm tra chứng chỉ của dịch vụ, giải thích lỗi kết nối
 - `masking.py`: che password, token
 - `recorder.py`: ghi log vào SQLite
 - `cache.py`: khoá, thời hạn và nơi lưu cache

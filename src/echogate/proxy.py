@@ -17,6 +17,7 @@ from .headers import ORIGIN_ONLY, request_headers, response_headers
 from .llm import Call, StreamEnd, parse_call, plain_encoding, read_output, stored_headers
 from .masking import Masker
 from .recorder import Captured, Exchange, Recorder
+from .tls import explain
 
 logger = logging.getLogger("echogate")
 
@@ -212,13 +213,10 @@ class HttpProxy:
         except ClientDisconnect:
             exchange.error = "client_disconnected"
             return
-        except httpx.TimeoutException as exc:
-            logger.warning("route %s: upstream quá hạn (%s)", route.name, type(exc).__name__)
-            await fail(504, "upstream_timeout", "Upstream không phản hồi kịp.")
-            return
         except httpx.TransportError as exc:
-            logger.warning("route %s: không gọi được upstream (%r)", route.name, exc)
-            await fail(502, "upstream_unreachable", "Không kết nối được tới upstream.")
+            status, code, message = explain(exc)
+            logger.warning("route %s: %s (%r)", route.name, message, exc)
+            await fail(status, code, message)
             return
 
         exchange.ttfb_ms = (time.perf_counter() - started) * 1000

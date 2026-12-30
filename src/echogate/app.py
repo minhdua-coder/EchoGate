@@ -13,10 +13,12 @@ from .litellm_route import LiteLLMTransport
 from .proxy import HttpProxy
 from .recorder import Recorder
 from .remote_ui import RemoteUI, RemoteUIAccess
+from .tls import upstream_context
 
 
 def create_app(config: Config) -> FastAPI:
     client = httpx.AsyncClient(
+        verify=upstream_context(),
         follow_redirects=False,
         # Stream dài giữ kết nối lâu, nên không giới hạn tổng số kết nối.
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=100),
