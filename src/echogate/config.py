@@ -16,6 +16,9 @@ _ROUTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 # thật (RFC 2606), nên lỡ không được chặn lại thì cũng không gửi nhầm đi đâu.
 LITELLM_URL = "http://litellm.invalid"
 
+DEFAULT_TLS_CERT = "certs/echogate.crt"
+DEFAULT_TLS_KEY = "certs/echogate.key"
+
 
 class ConfigError(ValueError):
     pass
@@ -126,6 +129,19 @@ class Config:
     cache: CacheConfig = CacheConfig()
     host: str = "127.0.0.1"
     port: int = 8080
+    https_port: int | None = None  # None: chỉ nghe HTTP
+    tls_cert: str = DEFAULT_TLS_CERT
+    tls_key: str = DEFAULT_TLS_KEY
+
+    def __post_init__(self) -> None:
+        port = self.https_port
+        if port is not None and (type(port) is not int or not 0 < port < 65536):
+            raise ConfigError("[server]: https_port phải là số từ 1 tới 65535")
+        if port == self.port:
+            raise ConfigError("[server]: https_port phải khác port")
+        for key in ("tls_cert", "tls_key"):
+            if not isinstance(getattr(self, key), str) or not getattr(self, key):
+                raise ConfigError(f"[server]: {key} phải là đường dẫn file")
 
 
 _ROUTE_KEYS = {
@@ -141,7 +157,7 @@ def _reject_unknown(where: str, given: dict, allowed: set[str]) -> None:
 def parse_config(data: dict) -> Config:
     _reject_unknown("cấu hình", data, {"server", "log", "cache", "routes"})
     server = data.get("server", {})
-    _reject_unknown("[server]", server, {"host", "port"})
+    _reject_unknown("[server]", server, {"host", "port", "https_port", "tls_cert", "tls_key"})
     log = data.get("log", {})
     _reject_unknown("[log]", log, {"enabled", "path", "max_body_bytes", "mask"})
     cache = data.get("cache", {})

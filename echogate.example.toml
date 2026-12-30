@@ -1,6 +1,8 @@
 [server]
 host = "127.0.0.1"
 port = 8080
+# Bỏ dấu # để nhận thêm HTTPS ở cổng này, HTTP vẫn chạy như cũ. Chạy https.bat trước để tạo chứng chỉ.
+# https_port = 8443
 
 # Ghi request và response vào SQLite. Password, token và khoá được che trước khi ghi.
 [log]

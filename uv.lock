@@ -662,6 +662,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+https = [
+    { name = "cryptography" },
+]
 litellm = [
     { name = "litellm" },
 ]
@@ -669,7 +672,7 @@ litellm = [
 [package.dev-dependencies]
 dev = [
     { name = "anthropic" },
-    { name = "echogate", extra = ["litellm"] },
+    { name = "echogate", extra = ["https", "litellm"] },
     { name = "google-genai" },
     { name = "openai" },
     { name = "pytest" },
@@ -678,17 +681,18 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", marker = "extra == 'https'", specifier = ">=43" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.114.2,<2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.34" },
 ]
-provides-extras = ["litellm"]
+provides-extras = ["litellm", "https"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "anthropic", specifier = ">=2.23" },
-    { name = "echogate", extras = ["litellm"] },
+    { name = "echogate", extras = ["https", "litellm"] },
     { name = "google-genai", specifier = ">=3.12" },
     { name = "openai", specifier = ">=3.74" },
     { name = "pytest", specifier = ">=8" },

@@ -11,10 +11,11 @@ echogate = "echogate.__main__:main"
 
 [project.optional-dependencies]
 litellm = ["litellm>=1.114.2,<2"]  # Chỉ cần khi có route upstream = "litellm".
+https = ["cryptography>=43"]  # Chỉ cần khi tạo chứng chỉ bằng echogate.certs.
 
 [dependency-groups]
 # SDK chính thức, để test đúng những gì ứng dụng thật nhận được.
-dev = ["anthropic>=2.23", "echogate[litellm]", "google-genai>=3.12", "openai>=3.74", "pytest>=8", "ruff"]
+dev = ["anthropic>=2.23", "echogate[https,litellm]", "google-genai>=3.12", "openai>=3.74", "pytest>=8", "ruff"]
 
 [build-system]
 requires = ["hatchling"]

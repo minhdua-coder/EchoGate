@@ -7,3 +7,7 @@ dist/
 echo*.db
 echo*.db-*
 /echogate.toml
+/certs/
+*.key
+*.pem
+*.pfx

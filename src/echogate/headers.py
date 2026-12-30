@@ -19,6 +19,10 @@ _HOP_BY_HOP = frozenset(
     }
 )
 
+# Lời dặn trình duyệt về tên miền của upstream, không đúng với địa chỉ của cổng. Để lọt HSTS qua
+# HTTPS thì trình duyệt sẽ từ chối mở http://localhost, ở mọi port, trong cả năm.
+ORIGIN_ONLY = frozenset({b"strict-transport-security", b"alt-svc"})
+
 
 def _end_to_end(headers: RawHeaders) -> RawHeaders:
     drop = set(_HOP_BY_HOP)
@@ -42,6 +46,8 @@ def response_headers(
     result = []
     for name, value in _end_to_end(headers):
         lower = name.lower()
+        if lower in ORIGIN_ONLY:
+            continue
         if lower == b"content-length" and status in (204, 304):
             continue  # Không có thân; uvicorn sẽ báo lỗi nếu chờ đủ số byte này.
         if lower == b"location":

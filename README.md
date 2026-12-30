@@ -1,6 +1,6 @@
 # EchoGate
 
-Cổng trung gian đứng giữa ứng dụng và các dịch vụ bên ngoài. Bản hiện tại có: **chuyển tiếp HTTP có streaming**, **ghi log**, **cache**, **LLM** (Microsoft Foundry và các dịch vụ khác) và **trang web** để xem log, bật tắt cache, sửa output của LLM.
+Cổng trung gian đứng giữa ứng dụng và các dịch vụ bên ngoài. Bản hiện tại có: **chuyển tiếp HTTP có streaming**, nhận cả **HTTPS**, **ghi log**, **cache**, **LLM** (Microsoft Foundry và các dịch vụ khác) và **trang web** để xem log, bật tắt cache, sửa output của LLM.
 
 ## Chạy
 
@@ -18,6 +18,32 @@ Mỗi route trong `echogate.toml` ứng với một dịch vụ. Ứng dụng ch
 
 Mở <http://127.0.0.1:8080/_echogate/> để xem log và bật tắt cache.
 
+## HTTPS
+
+Cổng nhận HTTP và HTTPS cùng lúc ở hai port, chung route, log, cache và trang web. Gọi trong cùng một máy thì HTTP là đủ; HTTPS dành cho ứng dụng bắt buộc địa chỉ `https://`.
+
+1. Tạo chứng chỉ. Windows: bấm đúp `https.bat`, không cần quyền admin, chọn *Yes* nếu Windows hỏi về "EchoGate local CA". Hệ điều hành khác: `uv run --extra https python -m echogate.certs`.
+2. Thêm vào mục `[server]` của `echogate.toml` rồi khởi động lại cổng:
+
+```toml
+https_port = 8443
+```
+
+3. Ứng dụng gọi `https://localhost:8443/<route>/...`.
+
+**Để ứng dụng tin chứng chỉ:** trên Windows, trình duyệt Edge, Chrome và ứng dụng .NET dùng danh sách tin cậy của Windows nên không phải làm gì thêm sau `https.bat`. Các loại khác khai báo file `certs/echogate-ca.crt`:
+
+| Ứng dụng | Cách khai báo |
+| --- | --- |
+| Python `httpx`, SDK OpenAI và Anthropic | `OpenAI(http_client=httpx.Client(verify=ssl.create_default_context(cafile=".../echogate-ca.crt")), ...)` |
+| Python `requests` | `requests.get(url, verify=".../echogate-ca.crt")` |
+| Node.js | biến môi trường `NODE_EXTRA_CA_CERTS` |
+| curl | `--cacert .../echogate-ca.crt` |
+
+- Chứng chỉ dùng được 824 ngày, cho `localhost`, `127.0.0.1`, `::1` và `host` trong cấu hình. Cần thêm địa chỉ khác thì ghi sau lệnh, ví dụ `https.bat 192.168.1.5`. Chạy lại khi sắp hết hạn; còn dùng được thì chứng chỉ cũ được giữ nguyên.
+- Khoá của CA bị bỏ ngay sau khi ký, nên không ai dùng nó để giả trang web khác được. `certs/echogate.key` là khoá riêng của cổng: không gửi cho ai, thư mục `certs/` đã nằm trong `.gitignore`.
+- Có chứng chỉ do công ty cấp thì đặt `tls_cert` và `tls_key` (file PEM, khoá không đặt mật khẩu) trong `[server]`, không cần `https.bat`.
+
 ## Trang web
 
 `/_echogate/` chạy ngay trong cổng, không cần cài thêm gì:
@@ -34,7 +60,7 @@ API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `
 
 ## Hành vi
 
-- Mọi method, query, header và body được giữ nguyên, trừ `Host`, `Expect` và các header chỉ dùng cho một chặng kết nối (`Connection`, `Transfer-Encoding`, `Proxy-Authorization`...).
+- Mọi method, query, header và body được giữ nguyên, trừ `Host`, `Expect` và các header chỉ dùng cho một chặng kết nối (`Connection`, `Transfer-Encoding`, `Proxy-Authorization`...). Phản hồi còn bỏ `Strict-Transport-Security` và `Alt-Svc`, vì chúng nói về tên miền của dịch vụ, không phải của cổng.
 - Body được stream cả hai chiều, không gom vào bộ nhớ.
 - Redirect trong cùng dịch vụ được viết lại để tiếp tục đi qua cổng.
 - Lỗi do cổng sinh ra có header `x-echogate-error`:
@@ -164,4 +190,6 @@ uv run ruff check
 - `litellm_route.py`: route `upstream = "litellm"`
 - `logs.py`: tìm và đọc log
 - `admin.py`, `ui/`: trang web và API dưới `/_echogate`
+- `server.py`: nghe HTTP và HTTPS cùng lúc
+- `certs.py`: tạo chứng chỉ HTTPS
 - `app.py`: ghép thành ứng dụng FastAPI

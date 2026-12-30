@@ -13,7 +13,7 @@ from starlette.types import Receive, Scope, Send
 
 from .cache import Cache, Entry, cache_control, lifetime, request_key, resource_key
 from .config import Route
-from .headers import request_headers, response_headers
+from .headers import ORIGIN_ONLY, request_headers, response_headers
 from .llm import Call, StreamEnd, parse_call, plain_encoding, read_output, stored_headers
 from .masking import Masker
 from .recorder import Captured, Exchange, Recorder
@@ -22,6 +22,7 @@ logger = logging.getLogger("echogate")
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 _CACHE_HEADER = b"x-echogate-cache"
+_NOT_REPLAYED = ORIGIN_ONLY | {b"age"}  # Bản lưu từ trước có thể còn ORIGIN_ONLY.
 _MAX_LLM_INPUT = 32 * 1024 * 1024  # Prompt có thể kèm ảnh, PDF.
 
 Fail = Callable[[int, str, str], Awaitable[None]]
@@ -304,7 +305,7 @@ class HttpProxy:
         exchange.cache, exchange.status = "hit", 200
         response = Response(entry.body, 200)
         response.raw_headers = exchange.response.headers = [
-            *((name, value) for name, value in entry.headers if name != b"age"),
+            *((name, value) for name, value in entry.headers if name not in _NOT_REPLAYED),
             (b"age", b"%d" % entry.age),
             (_CACHE_HEADER, b"hit"),
         ]
