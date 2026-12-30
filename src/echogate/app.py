@@ -4,17 +4,13 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import anyio.to_thread
 import httpx
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, StrictBool
+from fastapi import FastAPI
 
+from .admin import admin_router
 from .cache import Cache
 from .config import Config
 from .proxy import HttpProxy
 from .recorder import Recorder
-
-
-class Switch(BaseModel):
-    enabled: StrictBool
 
 
 def create_app(config: Config) -> FastAPI:
@@ -54,35 +50,6 @@ def create_app(config: Config) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    # Chỉ dùng PUT và DELETE để đổi trạng thái: trang web lạ mở trong trình duyệt không gửi được
-    # hai method này tới cổng nếu không được CORS cho phép.
-    @app.get("/_echogate/cache")
-    async def cache_status() -> dict[str, object]:
-        routes = {
-            name: {
-                "enabled": cache.routes[name],
-                "ttl": cache.ttl_for(route),
-                "methods": route.cache_methods,
-            }
-            for name, route in config.routes.items()
-        }
-        return {"enabled": cache.enabled, "routes": routes, **await cache.stats()}
-
-    @app.put("/_echogate/cache")
-    async def switch_cache(switch: Switch) -> dict[str, object]:
-        cache.enabled = switch.enabled
-        return await cache_status()
-
-    @app.put("/_echogate/cache/{route}")
-    async def switch_route_cache(route: str, switch: Switch) -> dict[str, object]:
-        if route not in cache.routes:
-            raise HTTPException(404, "Không có route này trong cấu hình EchoGate.")
-        cache.routes[route] = switch.enabled
-        return await cache_status()
-
-    @app.delete("/_echogate/cache")
-    async def clear_cache() -> dict[str, int]:
-        return {"deleted": await cache.clear()}
-
+    app.include_router(admin_router(config, cache))
     app.mount("/", HttpProxy(config.routes, client, cache, recorder))
     return app
