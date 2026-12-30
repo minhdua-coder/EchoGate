@@ -1,6 +1,6 @@
 # EchoGate
 
-Cổng trung gian đứng giữa ứng dụng và các dịch vụ bên ngoài. Bản hiện tại làm hai chặng đầu của lộ trình: **chuyển tiếp HTTP có streaming** và **ghi log**.
+Cổng trung gian đứng giữa ứng dụng và các dịch vụ bên ngoài. Bản hiện tại làm ba chặng đầu của lộ trình: **chuyển tiếp HTTP có streaming**, **ghi log** và **cache**.
 
 ## Chạy
 
@@ -40,7 +40,7 @@ sqlite3 echogate.db "SELECT request_body, response_body FROM exchanges WHERE id 
 ```
 
 - `ttfb_ms` là thời gian tới lúc nhận header của upstream, `duration_ms` là tới lúc gửi xong phản hồi.
-- `cache` hiện luôn là `bypass`, để sẵn cho chặng cache.
+- `cache`: `hit` (trả từ cache, `ttfb_ms` để trống), `miss` (đã tìm nhưng không có, phải gọi upstream), `bypass` (không dùng cache).
 - `error` là mã ở bảng trên, hoặc `client_disconnected`, `upstream_disconnected`, `internal_error`.
 - `request_body_state` và `response_body_state`: `full`, `empty`, `truncated` (chỉ có phần đầu, theo `max_body_bytes`), `binary` (không phải văn bản, không lưu nội dung), `encoded` (nén kiểu không đọc được như `br`, `zstd`, không lưu nội dung).
 - `started_at` là giờ UTC.
@@ -53,10 +53,35 @@ Trước khi ghi, cổng thay bằng `***`:
 
 Bí mật nằm trong văn bản tự do, không có tên trường và không có dạng quen thuộc, sẽ không bị nhận ra. File log được tạo với quyền chỉ chủ file đọc được; vẫn nên coi nó là dữ liệu nhạy cảm.
 
+## Cache
+
+Gặp lại đúng request cũ khi cache còn hạn, cổng trả ngay kết quả đã lưu. Phản hồi có header `x-echogate-cache: hit` hoặc `miss`.
+
+**Thế nào là cùng request:** cùng route, method, đường dẫn, query, body và mọi header, kể cả `Authorization`, `Cookie` và header tự đặt như `X-Tenant`. Vì vậy hai người dùng có thông tin đăng nhập khác nhau không dùng chung kết quả. Các request không mang thông tin nhận dạng nào thì dùng chung. Chỉ bỏ qua `User-Agent`, `Cache-Control`, `Pragma`, `Content-Length` và các header truy vết như `X-Request-Id`, `traceparent`.
+
+**Khi nào được lưu:** mặc định chỉ `GET` có mã 200, trong 300 giây. Không lưu nếu phản hồi có `Set-Cookie`, là `text/event-stream`, lớn hơn `max_entry_bytes`, hoặc upstream yêu cầu không lưu (`no-store`, `no-cache`, đã hết hạn). `max-age` và `Expires` của upstream có thể rút ngắn thời hạn, không kéo dài.
+
+**Khi nào bị xoá sớm:** `POST`, `PUT`, `PATCH`, `DELETE` thành công xoá các bản đã lưu của đúng đường dẫn đó. Đường dẫn khác, ví dụ danh sách chứa mục vừa sửa, vẫn giữ tới khi hết hạn.
+
+**Từng request:** gửi `Cache-Control: no-cache` để lấy bản mới và lưu lại, `no-store` để bỏ qua cache.
+
+**Bật tắt khi cổng đang chạy:**
+
+```bash
+curl http://127.0.0.1:8080/_echogate/cache                                    # trạng thái, số mục, dung lượng
+curl -X PUT -H 'content-type: application/json' -d '{"enabled": false}' http://127.0.0.1:8080/_echogate/cache          # tắt tất cả
+curl -X PUT -H 'content-type: application/json' -d '{"enabled": false}' http://127.0.0.1:8080/_echogate/cache/github   # tắt một route
+curl -X DELETE http://127.0.0.1:8080/_echogate/cache                          # xoá hết
+```
+
+Tắt không xoá dữ liệu: bật lại thì các mục còn hạn dùng tiếp. Khởi động lại cổng thì trạng thái bật tắt trở về theo file cấu hình.
+
+Phản hồi được lưu **nguyên văn, không che** trong `echogate-cache.db` (chỉ chủ file đọc được), vì ứng dụng cần nhận đúng nội dung gốc. Thông tin đăng nhập trong request chỉ nằm ở dạng băm. Dịch vụ trả về dữ liệu quá nhạy cảm thì đặt `cache = false`.
+
 ## Giới hạn
 
 - Cổng chưa có xác thực và mặc định chỉ nghe ở `127.0.0.1`. Đừng mở ra mạng ngoài.
-- Chưa cache.
+- Request giống nhau đến cùng lúc khi chưa có cache thì mỗi request vẫn gọi upstream một lần.
 - Log không tự xoá dòng cũ, file sẽ lớn dần.
 - Không chuyển tiếp WebSocket.
 - `Path` và `Domain` trong `Set-Cookie` không được viết lại.
@@ -73,4 +98,5 @@ uv run ruff check
 - `proxy.py`: chuyển tiếp và xử lý lỗi
 - `masking.py`: che password, token
 - `recorder.py`: ghi log vào SQLite
+- `cache.py`: khoá, thời hạn và nơi lưu cache
 - `app.py`: ghép thành ứng dụng FastAPI

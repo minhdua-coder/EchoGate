@@ -133,6 +133,7 @@ def test_shutdown_flushes_and_disabled_writes_nothing(upstream, tmp_path):
         config = parse_config(
             {
                 "log": {"path": str(path), "enabled": enabled},
+                "cache": {"path": str(tmp_path / "cache.db")},
                 "routes": {"up": {"upstream": upstream.url}},
             }
         )
