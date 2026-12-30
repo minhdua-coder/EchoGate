@@ -5,4 +5,5 @@ __pycache__/
 dist/
 *.egg-info/
 echo*.db
+echo*.db-*
 /echogate.toml

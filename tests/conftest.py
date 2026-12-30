@@ -73,11 +73,17 @@ class Upstream:
             data = gzip.compress(b"hello")
             await start(200, [(b"content-encoding", b"gzip"), (b"x-len", b"%d" % len(data))])
             await body(data)
+        elif path == "/login":
+            await start(200, [(b"content-type", b"application/json"), (b"set-cookie", b"s=LEAK")])
+            await body(b'{"access_token": "LEAK", "usage": {"total_tokens": 12}}')
         elif path == "/cookies":
             await start(200, [(b"set-cookie", b"a=1"), (b"set-cookie", b"b=2")])
             await body()
         elif path == "/304":
-            await start(304, [(b"content-length", b"50"), (b"etag", b'"v1"')])
+            # uvicorn ngắt kết nối vì thân ngắn hơn content-length, nên phải báo trước cho cổng.
+            await start(
+                304, [(b"content-length", b"50"), (b"etag", b'"v1"'), (b"connection", b"close")]
+            )
             await body()
         elif path == "/redirect":
             await start(302, [(b"location", scope["query_string"])])
@@ -109,17 +115,23 @@ def upstream():
 
 
 @pytest.fixture
-def gate(upstream):
+def log_path(tmp_path):
+    return tmp_path / "log.db"
+
+
+@pytest.fixture
+def gate(upstream, log_path):
     with socket.create_server(("127.0.0.1", 0)) as sock:
         closed_port = sock.getsockname()[1]
     config = parse_config(
         {
+            "log": {"path": str(log_path), "max_body_bytes": 1000, "mask": ["cccd"]},
             "routes": {
                 "up": {"upstream": upstream.url},
                 "based": {"upstream": f"{upstream.url}/v1/"},
                 "hasty": {"upstream": upstream.url, "read_timeout": 0.2},
                 "down": {"upstream": f"http://127.0.0.1:{closed_port}"},
-            }
+            },
         }
     )
     with serve(create_app(config)) as url:

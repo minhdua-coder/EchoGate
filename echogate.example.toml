@@ -2,6 +2,13 @@
 host = "127.0.0.1"
 port = 8080
 
+# Ghi request và response vào SQLite. Password, token và khoá được che trước khi ghi.
+[log]
+enabled = true
+path = "echogate.db"
+max_body_bytes = 262144   # mỗi body chỉ lưu ngần này byte đầu
+mask = []                 # tên trường cần che thêm, ví dụ ["cccd", "so_the"]
+
 # Mỗi route là một dịch vụ phía sau. Ứng dụng đổi địa chỉ
 #   https://httpbin.org/get   thành   http://127.0.0.1:8080/httpbin/get
 [routes.httpbin]
