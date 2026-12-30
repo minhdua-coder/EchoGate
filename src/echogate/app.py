@@ -2,11 +2,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
+import anyio.to_thread
 import httpx
 from fastapi import FastAPI
 
 from .config import Config
 from .proxy import HttpProxy
+from .recorder import Recorder
 
 
 def create_app(config: Config) -> FastAPI:
@@ -18,10 +20,20 @@ def create_app(config: Config) -> FastAPI:
         cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
     )
 
+    recorder = Recorder(config.log) if config.log.enabled else None
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with client:
-            yield
+            if recorder is None:
+                yield
+                return
+            recorder.open()
+            try:
+                yield
+            finally:
+                # Chờ ghi nốt các dòng còn trong hàng đợi.
+                await anyio.to_thread.run_sync(recorder.close)
 
     app = FastAPI(
         title="EchoGate", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
@@ -31,5 +43,5 @@ def create_app(config: Config) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    app.mount("/", HttpProxy(config.routes, client))
+    app.mount("/", HttpProxy(config.routes, client, recorder))
     return app
