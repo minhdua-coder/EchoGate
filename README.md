@@ -125,6 +125,7 @@ sqlite3 echogate.db "SELECT request_body, response_body FROM exchanges WHERE id 
 - `sent_url`, `sent_headers` là địa chỉ và header cổng gửi tới dịch vụ (hoặc định gửi, nếu lỗi khi kết nối), còn `path`, `query`, `request_headers` là những gì ứng dụng gửi tới cổng. Body hai bên giống hệt nhau. Để trống khi trả từ cache, gọi qua LiteLLM hoặc dòng log có từ bản cũ.
 - `replay_of` là id của dòng log được thực hiện lại, để trống khi do ứng dụng gọi.
 - `started_at` là giờ UTC.
+- Bảng `cache_notes` (cùng `id`) ghi vì sao không dùng được cache: `why` là lý do không tìm trong cache, `saved` là `saved` hoặc lý do không lưu phản hồi, `parts` là dấu vân tay của từng thành phần trong khoá cache.
 
 Trước khi ghi, cổng thay bằng `***`:
 
@@ -145,6 +146,17 @@ Gặp lại đúng request cũ khi cache còn hạn, cổng trả ngay kết qu�
 **Khi nào bị xoá sớm:** `POST`, `PUT`, `PATCH`, `DELETE` thành công xoá các bản đã lưu của đúng đường dẫn đó. Đường dẫn khác, ví dụ danh sách chứa mục vừa sửa, vẫn giữ tới khi hết hạn.
 
 **Từng request:** gửi `Cache-Control: no-cache` để lấy bản mới và lưu lại, `no-store` để bỏ qua cache.
+
+**Vì sao không trúng cache:** trong trang log, bấm *Gom theo API* rồi mở một API. Trang này nói lý do của từng lần gọi, phần nào của request đổi giữa các lần, và so sánh hai lần bất kỳ tới từng trường JSON của request lẫn kết quả. Các nguyên nhân hay gặp:
+
+| Lý do | Cách xử lý |
+| --- | --- |
+| Gọi bằng `POST` | Thêm `cache_methods = ["GET", "POST"]` cho route, chỉ khi `POST` của dịch vụ đó không ghi dữ liệu |
+| Hết hạn | Tăng `cache_ttl` của route |
+| Một header hoặc trường đổi ở mỗi lần gọi | Bỏ phần đó ở ứng dụng nếu không cần |
+| Dịch vụ yêu cầu không lưu, có `Set-Cookie`, hoặc không trả mã 200 | Không cache được ở route HTTP thường |
+
+Số và mã trong đường dẫn được gộp thành `{id}`, còn với Azure Blob thì mỗi container là một nhóm. Chỉ xét 3000 dòng log gần nhất. Token đã che vẫn biết được có đổi hay không nhờ dấu vân tay: HMAC với khoá ngẫu nhiên nằm trong file cache, nên chỉ có file log thì không dò ngược ra token được. Dòng log ghi trước khi có tính năng này không có lý do, nhưng vẫn so sánh được.
 
 **Bật tắt khi cổng đang chạy:**
 
@@ -257,6 +269,7 @@ uv run ruff check
 - `llm.py`: đọc input, output và dựng lại phản hồi của LLM
 - `litellm_route.py`: route `upstream = "litellm"`
 - `logs.py`: tìm và đọc log
+- `compare.py`: gom log theo API, tìm lý do không trúng cache, so sánh hai lần gọi
 - `replay.py`: giữ request gốc trong bộ nhớ và gửi lại
 - `curl.py`: dựng lệnh curl từ một dòng log
 - `admin.py`: API dưới `/_echogate`

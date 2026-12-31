@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from .compare import fingerprint
 from .config import LogConfig
 from .headers import RawHeaders
 from .masking import Masker
@@ -47,6 +48,15 @@ CREATE TABLE IF NOT EXISTS exchanges (
     sent_url TEXT,                      -- địa chỉ cổng đã gọi, NULL nếu không gửi đi
     sent_headers TEXT,                  -- header cổng đã gửi; body thì giống hệt request_body
     replay_of INTEGER                   -- id dòng log được thực hiện lại, NULL nếu do ứng dụng gọi
+);
+-- Vì sao dùng hay không dùng được cache. Bảng riêng, vì đọc cột nằm sau body thì rất chậm.
+CREATE TABLE IF NOT EXISTS cache_notes (
+    id INTEGER PRIMARY KEY,             -- trùng id của exchanges
+    why TEXT,                           -- lý do không tìm trong cache, NULL nếu có tìm
+    saved TEXT,                         -- saved, hoặc lý do không lưu phản hồi
+    ttl REAL,                           -- số giây được giữ
+    salt TEXT NOT NULL,                 -- chỉ so được các dấu vân tay có cùng giá trị này
+    parts TEXT NOT NULL                 -- JSON: {thành phần của khoá cache: dấu vân tay}
 );
 CREATE INDEX IF NOT EXISTS exchanges_started_at ON exchanges (started_at);
 """
@@ -90,6 +100,10 @@ class Exchange:
     duration_ms: float = field(default=0.0)
     llm_key: str | None = None
     sent: tuple[str, RawHeaders] | None = None  # Địa chỉ và header đã gửi tới dịch vụ.
+    parts: dict[str, bytes] | None = None  # Thành phần của khoá cache, chưa che.
+    why: str | None = None  # Vì sao không tìm trong cache.
+    kept: str | None = None  # "saved", hoặc vì sao phản hồi không được lưu.
+    ttl: float | None = None
     original: Original | None = None  # Chưa che, chỉ được giữ trong bộ nhớ.
     replay_of: int | None = None
     saved: Callable[[int | None], None] | None = None  # Nhận id dòng log, None nếu không ghi được.
@@ -145,6 +159,7 @@ class Recorder:
     def __init__(self, config: LogConfig) -> None:
         self.max_body_bytes = config.max_body_bytes
         self.originals = Originals()
+        self.salt = b""
         self._path = config.path
         self._masker = Masker(config.mask)
         self._queue: queue.SimpleQueue[Exchange | None] = queue.SimpleQueue()
@@ -232,7 +247,29 @@ class Recorder:
             with self._db:
                 for index, row in rows:
                     ids[index] = self._db.execute(sql, row).lastrowid
+                    self._write_notes(ids[index], exchanges[index])
         self._announce(exchanges, ids)
+
+    def _write_notes(self, id: int, exchange: Exchange) -> None:
+        # Xoá bớt log thì SQLite có thể dùng lại id cũ.
+        self._db.execute("DELETE FROM cache_notes WHERE id = ?", (id,))
+        if exchange.parts is None:
+            return
+        body, seen = exchange.original and exchange.original.body, exchange.request
+        if body is None and seen.size:
+            # Quá lớn để giữ lại: so phần đầu và độ dài.
+            body = b"%d:" % seen.size + bytes(seen.data)
+        parts = {
+            name: fingerprint(self.salt, name, value)
+            for name, value in {**exchange.parts, "body": body or b""}.items()
+        }
+        self._db.execute(
+            "INSERT INTO cache_notes VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                id, exchange.why, exchange.kept, exchange.ttl,
+                fingerprint(self.salt, "salt", b""), json.dumps(parts),
+            ),
+        )  # fmt: skip
 
     def _announce(self, exchanges: list[Exchange], ids: dict[int, int]) -> None:
         for index, exchange in enumerate(exchanges):

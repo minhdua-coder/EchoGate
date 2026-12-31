@@ -60,6 +60,7 @@ class Download:
 
     def __init__(self, store: "FileStore", key: str, route: str, path: str) -> None:
         self.key, self.route, self.path = key, route, path
+        self.saved = False
         self.stale = False  # Có lệnh ghi xen vào, nên thứ đang tải có thể là bản cũ.
         self.size = 0
         self._store = store
@@ -208,7 +209,8 @@ class FileStore:
             )  # fmt: skip
             return True
 
-        if not self._locked(work):
+        download.saved = self._locked(work)
+        if not download.saved:
             self.remove(download.name)
 
     def remove(self, name: str) -> None:

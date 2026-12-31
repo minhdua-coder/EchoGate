@@ -44,6 +44,77 @@ const ERRORS = {
 const result = (log) =>
   [log.status, log.error && (ERRORS[log.error] ?? log.error)].filter(Boolean).join(" ") || "–";
 
+/* ---- Lý do không lấy từ cache ---- */
+
+const WHY_SHORT = {
+  off: "đang tắt", route_off: "đang tắt cho dịch vụ này", no_store: "ứng dụng yêu cầu",
+  body_too_large: "nội dung quá lớn", replay: "thực hiện lại", no_cache: "ứng dụng đòi bản mới",
+  other_call: "kiểu gọi không cache", method: "method không được cache",
+};
+const NOT_SAVED = {
+  status: "dịch vụ không trả mã 200",
+  set_cookie: "phản hồi có Set-Cookie",
+  no_length: "phản hồi không cho biết độ dài nên không chắc là đã đủ",
+  event_stream: "phản hồi là stream (text/event-stream)",
+  vary: "header Vary của dịch vụ không cho dùng chung",
+  forbidden: "dịch vụ yêu cầu không lưu (Cache-Control: no-store hoặc no-cache)",
+  no_time: "dịch vụ báo phản hồi đã hết hạn ngay (max-age=0 hoặc Expires)",
+  too_large: "phản hồi lớn hơn mức cho phép",
+  incomplete: "phản hồi bị đứt hoặc chưa trọn vẹn",
+  full: "cache đã đầy",
+  error: "cổng không ghi được cache",
+};
+const partName = (name) => {
+  const [kind, ...rest] = name.split(":");
+  if (kind === "header") return `header ${rest.join(":")}`;
+  if (kind === "query") return rest.length ? `tham số ${rest.join(":")}` : "thứ tự hoặc cách viết tham số";
+  return { path: "đường dẫn", body: "body", upstream: "địa chỉ dịch vụ trong cấu hình" }[name] ?? name;
+};
+const partNames = (names) =>
+  names.slice(0, 4).map(partName).join(", ") + (names.length > 4 ? ` và ${names.length - 4} chỗ khác` : "");
+const span = (seconds) =>
+  seconds >= 172800 ? `${number.format(seconds / 86400)} ngày`
+  : seconds >= 7200 ? `${number.format(seconds / 3600)} giờ`
+  : seconds >= 120 ? `${number.format(seconds / 60)} phút`
+  : `${number.format(seconds)} giây`;
+
+function reasonText(reason, method) {
+  switch (reason.code) {
+    case "hit": return "Lấy từ cache.";
+    case "off": return "Cache đang tắt cho tất cả lúc gọi.";
+    case "route_off": return "Cache đang tắt cho dịch vụ này lúc gọi.";
+    case "method": return `${method} không nằm trong cache_methods của dịch vụ này nên không được cache.`;
+    case "no_store": return "Ứng dụng gửi Cache-Control: no-store nên bỏ qua cache.";
+    case "no_cache": return "Ứng dụng yêu cầu lấy bản mới (Cache-Control: no-cache, max-age=0 hoặc Pragma).";
+    case "replay": return "Bấm Thực hiện lại nên không lấy từ cache.";
+    case "other_call": return "Kiểu gọi này không được cache.";
+    case "body_too_large": return "Nội dung gửi lên quá lớn để cache.";
+    case "gate_error": return "Request dừng ở cổng, trước khi tới phần cache.";
+    case "first": return "Lần đầu gọi, chưa có gì để dùng lại.";
+    case "concurrent": return `Gọi cùng lúc với log ${reason.with}, khi kết quả chưa có.`;
+    case "not_saved": return `Giống hệt log ${reason.with}, nhưng lần đó không lưu được: ${NOT_SAVED[reason.detail] ?? "không rõ"}${reason.detail === "status" && reason.status ? ` (mã ${reason.status})` : ""}.`;
+    case "expired": return `Giống hệt log ${reason.with} nhưng đã hết hạn: giữ ${span(reason.ttl)}, gọi lại sau ${span(reason.age)}.`;
+    case "removed": return `Giống hệt log ${reason.with} và còn hạn, nhưng bản lưu đã bị xoá: do bấm Xoá cache, có lệnh ghi vào cùng đường dẫn, hoặc cache đầy.`;
+    case "changed": return `Khác lần giống nhất (log ${reason.with}) ở ${partNames(reason.changed)}.`;
+    default: return "Log ghi bằng bản EchoGate cũ nên không biết lý do.";
+  }
+}
+/** Thêm so sánh với lần giống nhất, khi lý do chưa nói tới. */
+function whyText(log) {
+  const nearest = log.nearest && !log.reason.with && log.cache !== "hit"
+    ? log.changed.length ? ` So với log ${log.nearest}: khác ${partNames(log.changed)}.` : ` Request giống hệt log ${log.nearest}.` : "";
+  return reasonText(log.reason, log.method) + nearest;
+}
+const REASON_GROUP = {
+  off: "cache đang tắt", route_off: "cache tắt cho dịch vụ này", method: "method không được cache",
+  no_store: "ứng dụng yêu cầu bỏ qua cache", no_cache: "ứng dụng đòi bản mới", replay: "bấm thực hiện lại",
+  other_call: "kiểu gọi không cache", body_too_large: "nội dung quá lớn", gate_error: "dừng ở cổng",
+  first: "lần đầu gọi", concurrent: "gọi cùng lúc", expired: "hết hạn", removed: "bản lưu đã bị xoá",
+  changed: "nội dung gửi lên khác nhau", old_log: "log cũ, không rõ lý do",
+};
+const reasonGroup = ({ code, detail }) =>
+  code === "not_saved" ? `lần trước không lưu được: ${NOT_SAVED[detail] ?? "không rõ"}` : REASON_GROUP[code] ?? code;
+
 /* ---- Kết nối với cổng ---- */
 
 // Trang này chạy ở hai nơi: trong cổng tại /_echogate/, hoặc trên GitHub Pages và gọi về cổng trên
@@ -311,13 +382,11 @@ function row(log) {
     el("span", { className: "meta" }, status,
       ...(log.replay_of ? [el("span", { textContent: `thực hiện lại ${log.replay_of}`, className: "tag" })] : []),
       ...(log.llm ? [el("span", { textContent: "LLM", className: "tag" })] : []),
-      el("span", { textContent: CACHE[log.cache], className: log.cache === "hit" ? "hit" : "" }),
+      el("span", { textContent: CACHE[log.cache] + (WHY_SHORT[log.why] ? `: ${WHY_SHORT[log.why]}` : ""),
+        className: log.cache === "hit" ? "hit" : "" }),
       el("span", { textContent: ms(log.duration_ms) }),
       el("span", { textContent: time(log.started_at) })));
-  open.onclick = () => {
-    openedHere = true;
-    location.hash = log.id;
-  };
+  open.onclick = () => goTo(log.id);
   const button = el("button", { type: "button", textContent: "Copy" });
   button.setAttribute("aria-label", `Copy log ${log.id}`);
   button.onclick = async () => {
@@ -461,6 +530,7 @@ const headerText = (headers) => headers.map(([name, value]) => `${name}: ${value
 const summary = (log) => [
   `${result(log)}, ${CACHE[log.cache]}, ${ms(log.duration_ms)}`,
   `${new Date(log.started_at).toLocaleString("vi-VN", { hour12: false })}`,
+  ...(log.reason && log.cache !== "hit" ? [`Cache: ${whyText(log)}`] : []),
 ];
 /** Request ở phía dịch vụ, ghi lại lúc cổng gửi đi. */
 function sentText(log) {
@@ -661,11 +731,243 @@ function replaySection(log) {
     el("div", { className: "actions" }, button, ...from));
 }
 
+/* ---- Gom theo API và so sánh ---- */
+
+const apiHash = (each) => "api/" + [each.route, each.method, each.api].map(encodeURIComponent).join("/");
+const compareHash = (a, b) => `so/${a}/${b}`;
+const old = (error) => /^(Not Found|Cổng trả lỗi 404\.)$/.test(error.message)
+  ? Object.assign(new Error("Cập nhật và chạy lại cổng để dùng phần này."), { shown: true }) : error;
+
+let showingApis = false;
+async function loadApis() {
+  let items;
+  try {
+    ({ items } = await api("apis"));
+  } catch (error) {
+    $("api-message").textContent = error.shown ? old(error).message : "Không gọi được cổng.";
+    return;
+  }
+  $("api-message").textContent = items.length ? "" : "Chưa có request nào đi qua cổng.";
+  // Đang dùng bàn phím ở một dòng thì để yên, nếu không sẽ mất chỗ đang đứng.
+  if ($("api-list").contains(document.activeElement)) return;
+  $("api-list").replaceChildren(...items.map((each) => {
+    const open = el("button", { type: "button", className: "open" },
+      el("span", { className: "path" }, el("b", { textContent: each.method }), ` ${each.api}`),
+      el("span", { className: "meta" },
+        el("span", { textContent: `${number.format(each.total)} lần gọi`, className: "status" }),
+        el("span", { textContent: `${number.format(each.hits)} từ cache`, className: each.hits ? "hit" : "" }),
+        el("span", { textContent: time(each.started_at) })),
+      ...(each.reasons.length ? [el("span", { className: "why muted", textContent:
+        `Không lấy từ cache: ${each.reasons.slice(0, 2).map((r) => `${reasonGroup(r)} (${r.count})`).join("; ")}` })] : []));
+    open.onclick = () => goTo(apiHash(each));
+    return el("li", {}, open);
+  }));
+}
+
+function showView(apis) {
+  showingApis = apis;
+  $("apis").hidden = !apis;
+  $("log-view").hidden = apis;
+  $("view-apis").setAttribute("aria-pressed", apis);
+  $("view-logs").setAttribute("aria-pressed", !apis);
+  if (apis) loadApis();
+}
+$("view-apis").onclick = () => showView(true);
+$("view-logs").onclick = () => showView(false);
+
+function adviceFor(found) {
+  const main = found.reasons.find(({ code }) => code !== "first");
+  const lines = [];
+  let config;
+  if (found.reasons.some(({ code }) => code === "method") && found.method === "POST") {
+    lines.push("EchoGate chỉ cache GET nếu không khai báo thêm. Nếu mọi lời gọi POST tới dịch vụ này chỉ truy vấn, không ghi dữ liệu,"
+      + ` thêm dòng dưới đây vào mục [routes.${found.route}] trong echogate.toml rồi chạy lại cổng.`);
+    if (found.repeats) lines.push(`${number.format(found.repeats)} lần gọi ở đây giống hệt một lần trước đó.`);
+    config = 'cache_methods = ["GET", "POST"]';
+  } else if (main?.code === "expired") {
+    lines.push(`Muốn giữ lâu hơn thì tăng cache_ttl (giây) trong mục [routes.${found.route}] của echogate.toml.`
+      + (found.special ? "" : " Dịch vụ tự đặt hạn ngắn hơn thì cổng theo hạn của dịch vụ."));
+  } else if (main?.code === "changed") {
+    lines.push("Cache chỉ dùng lại khi mọi thành phần giống hệt. Phần nào đổi ở mọi lần gọi, ví dụ giờ hoặc mã ngẫu nhiên, thì lần nào cũng thành request mới.");
+  }
+  if (!lines.length) return [];
+  return [el("section", { className: "advice" },
+    el("h3", { textContent: "Cách để trúng cache nhiều hơn" }),
+    ...lines.map((textContent) => el("p", { textContent })),
+    ...(config ? [el("pre", { textContent: config }),
+      el("div", { className: "actions" }, action("Copy dòng cấu hình", () => copy(config)))] : []))];
+}
+
+function showApi(found) {
+  const picked = [];
+  const start = action("So sánh hai lần đã chọn", async () => {
+    const [a, b] = picked.map((box) => Number(box.value)).sort((x, y) => x - y);
+    switchTo(compareHash(a, b));
+  }, "primary");
+  start.disabled = true;
+  const pick = (run) => {
+    const box = el("input", { type: "checkbox", value: run.id });
+    box.setAttribute("aria-label", `Chọn log ${run.id} để so sánh`);
+    box.onchange = () => {
+      if (box.checked) picked.push(box);
+      else picked.splice(picked.indexOf(box), 1);
+      if (picked.length > 2) picked.shift().checked = false; // Giữ hai lần chọn gần nhất.
+      start.disabled = picked.length !== 2;
+    };
+    return el("label", { className: "pick" }, box);
+  };
+  const runs = found.runs.map((run) => {
+    const open = el("button", { type: "button", className: "open" },
+      el("span", { className: "path", textContent: `Log ${run.id}${found.api === run.path ? "" : ` ${run.path}`}` }),
+      el("span", { className: "meta" },
+        el("span", { textContent: result(run), className: isBad(run) ? "status bad" : "status" }),
+        el("span", { textContent: CACHE[run.cache], className: run.cache === "hit" ? "hit" : "" }),
+        el("span", { textContent: ms(run.duration_ms) }),
+        el("span", { textContent: time(run.started_at) })),
+      ...(run.cache === "hit" ? [] : [el("span", { className: "why muted", textContent: whyText(run) })]));
+    open.onclick = () => switchTo(before(run) ? compareHash(before(run), run.id) : run.id);
+    return el("li", {}, pick(run), open);
+  });
+  $("d-title").textContent = "Các lần gọi API";
+  $("copy-all").hidden = true;
+  $("d-body").replaceChildren(
+    el("div", {},
+      el("p", { className: "path", textContent: `${found.method} ${found.api}` }),
+      el("p", { className: "muted", textContent: `${number.format(found.total)} lần gọi gần đây, ${number.format(found.hits)} lần lấy từ cache` })),
+    ...(found.reasons.length ? [el("section", {},
+      el("h3", { textContent: "Vì sao không lấy từ cache" }),
+      el("ul", { className: "names" }, ...found.reasons.map((each) =>
+        el("li", { textContent: `${number.format(each.count)} lần: ${reasonGroup(each)}` }))))] : []),
+    ...adviceFor(found),
+    el("section", {},
+      el("h3", { textContent: "Phần thay đổi giữa các lần gọi" }),
+      found.varying.length
+        ? el("ul", { className: "names" }, ...found.varying.map((each) => el("li", { textContent:
+          `${partName(each.name)}: ${number.format(each.values)} giá trị khác nhau trong ${number.format(each.of)} lần` })))
+        : el("p", { className: "muted", textContent: found.reasons.some(({ code }) => code === "old_log")
+          ? "Chưa rõ, vì có log ghi bằng bản EchoGate cũ. Chọn hai lần bên dưới để so sánh."
+          : "Không có, các lần gọi giống hệt nhau." })),
+    el("section", {},
+      el("h3", { textContent: "Từng lần gọi" }),
+      el("p", { className: "muted", textContent: "Bấm một lần để so với lần giống nhất trước đó, hoặc chọn hai lần bất kỳ." }),
+      el("div", { className: "actions" }, start),
+      el("ol", { className: "rows runs" }, ...runs),
+      ...(found.total > runs.length ? [el("p", { className: "muted", textContent: `Chỉ hiện ${runs.length} lần gần nhất.` })] : [])));
+}
+
+const HOW = {
+  masked: "Khác nhau, nhưng giá trị đã được che trong log.",
+  unknown: "Giá trị đã được che trong log nên không biết có giống nhau không.",
+  hidden: "Địa chỉ dịch vụ trong echogate.toml đã đổi.",
+  order: "Cùng tham số nhưng khác thứ tự hoặc cách viết.",
+};
+const BODY_HOW = {
+  same: "Giống hệt nhau.",
+  masked: "Khác nhau ở phần đã được che trong log.",
+  format: "Cùng nội dung, chỉ khác khoảng trắng, thứ tự trường hoặc cách viết.",
+  beyond: "Khác nhau ở phần sau, log chỉ giữ phần đầu.",
+  unreadable: "Khác nhau, nhưng log không giữ nội dung dạng chữ để so.",
+};
+
+function change(title, note, a, b, ids) {
+  const side = (id, text) => el("div", {}, el("span", { className: "muted", textContent: `Log ${id}` }),
+    text == null ? el("p", { className: "muted", textContent: "(không có)" }) : el("pre", { textContent: text || "(rỗng)" }));
+  return el("div", { className: "change" }, el("p", {}, el("b", { textContent: title })),
+    ...(note ? [el("p", { className: "muted", textContent: note })] : []),
+    ...(a == null && b == null || note === HOW.masked ? [] : [el("div", { className: "sides" }, side(ids[0], a), side(ids[1], b))]));
+}
+
+function bodyChanges(found, ids, partial) {
+  if (found.how === "unknown") return [el("p", { className: "muted", textContent: partial })];
+  if (found.how !== "value") return [el("p", { textContent: BODY_HOW[found.how] })];
+  return [
+    ...found.changes.map((each) => change(each.path || "Nội dung", "", each.a, each.b, ids)),
+    ...(found.more ? [el("p", { className: "muted", textContent: `Chỉ hiện ${found.changes.length} chỗ khác đầu tiên.` })] : []),
+  ];
+}
+
+function showCompare(found) {
+  const { a, b } = found;
+  const ids = [a.id, b.id];
+  const line = (log) => el("li", {},
+    el("b", { textContent: `Log ${log.id}` }), `: ${result(log)}, ${CACHE[log.cache]}, ${ms(log.duration_ms)}, ${time(log.started_at)}`);
+  const body = found.request_body;
+  $("d-title").textContent = `So sánh ${a.id} và ${b.id}`;
+  $("copy-all").hidden = true;
+  $("d-body").replaceChildren(
+    el("div", {},
+      el("p", { className: "path", textContent: `${b.method} ${found.api ?? b.path}` }),
+      el("ul", { className: "names" }, line(a), line(b)),
+      el("div", { className: "actions" },
+        ...(found.api ? [action("Các lần gọi API này", async () => switchTo(apiHash({ route: b.route, method: b.method, api: found.api })))] : []),
+        ...ids.map((id) => action(`Xem log ${id}`, async () => switchTo(id))))),
+    ...(!found.in_key.length && body.how !== "same" ? [] : [el("section", {},
+      el("h3", { textContent: "Request: phần khác nhau làm cache không dùng lại được" }),
+      ...(found.in_key.length
+        ? found.in_key.map((each) => change(partName(each.name), HOW[each.how] ?? "", each.a, each.b, ids))
+        : [el("p", { textContent: "Không có, hai request giống hệt nhau với cache." })]))]),
+    ...(body.how === "same" ? [] : [el("section", {},
+      el("h3", { textContent: body.how === "unknown" ? "Body gửi lên" : "Body gửi lên khác nhau nên cache không dùng lại được" }),
+      ...bodyChanges(body, ids, "Phần ghi trong log giống nhau, nhưng có chỗ đã che hoặc không được giữ nên không chắc chắn."))]),
+    el("section", {},
+      el("h3", { textContent: "Kết quả trả về" }),
+      ...(a.status !== b.status ? [el("p", { textContent: `Mã trả về khác nhau: ${result(a)} và ${result(b)}.` })] : []),
+      ...bodyChanges(found.response_body, ids, "Phần ghi trong log giống nhau, nhưng có chỗ đã che hoặc không được giữ nên không chắc chắn.")),
+    ...(found.ignored.length ? [el("details", {},
+      el("summary", { textContent: `${found.ignored.length} chỗ khác nhau không ảnh hưởng tới cache` }),
+      ...found.ignored.map((each) => change(partName(each.name), HOW[each.how] ?? "", each.a, each.b, ids)))] : []));
+}
+
+function reasonSection(log) {
+  if (!log.reason) return [];
+  return [el("section", { id: "reason" },
+    el("h3", { textContent: "Cache" }),
+    el("p", { textContent: whyText(log) }),
+    el("div", { className: "actions" },
+      ...(before(log) ? [action(`So sánh với log ${before(log)}`, async () => switchTo(compareHash(before(log), log.id)))] : []),
+      action("Các lần gọi API này", async () => switchTo(apiHash(log)))))];
+}
+
+const goTo = (hash) => {
+  openedHere = true;
+  location.hash = hash;
+};
+
+const before = (log) => log.reason.with ?? log.nearest;
+
+/** Trang gom nhóm hoặc so sánh, null nếu địa chỉ không phải loại này. */
+function otherPage() {
+  const [kind, ...rest] = location.hash.slice(1).split("/");
+  if (kind === "api" && rest.length === 3) {
+    const [route, method, name] = rest.map(decodeURIComponent);
+    return [`api?${new URLSearchParams({ route, method, api: name })}`, showApi];
+  }
+  if (kind === "so" && rest.length === 2) {
+    return [`compare?${new URLSearchParams({ a: rest[0], b: rest[1] })}`, showCompare];
+  }
+  return null;
+}
+
 let opened = 0;
 let openedHere = false; // Mở bằng cách bấm trong danh sách, nên lùi một bước là về danh sách.
 async function openFromHash() {
   const id = Number(location.hash.slice(1));
   const turn = ++opened;
+  const other = otherPage();
+  if (other) {
+    try {
+      const found = await api(other[0]);
+      if (turn !== opened) return;
+      other[1](found);
+    } catch (error) {
+      report(old(error));
+      if (turn === opened) history.replaceState(null, "", location.pathname);
+      return;
+    }
+    if (!$("detail").open) $("detail").showModal();
+    $("detail").scrollTop = 0;
+    return;
+  }
   if (!Number.isSafeInteger(id) || id <= 0) return $("detail").close();
   let log;
   let llm = [];
@@ -685,6 +987,7 @@ async function openFromHash() {
   }
   if (turn !== opened) return;
   $("d-title").textContent = `Log ${log.id}`;
+  $("copy-all").hidden = false;
   $("copy-all").onclick = () => copy(asText(log));
   const [line, when] = summary(log);
   $("d-body").replaceChildren(
@@ -692,6 +995,7 @@ async function openFromHash() {
       el("p", { className: "path" }, ...highlighted(`${log.method} ${target(log)}`)),
       el("p", { className: isBad(log) ? "bad" : "muted", textContent: line }),
       el("p", { className: "muted", textContent: when })),
+    ...reasonSection(log),
     replaySection(log),
     ...llm,
     curl,
@@ -730,7 +1034,7 @@ async function refresh() {
   if (document.hidden) return;
   if (Date.now() - statsAt > STATS_MS || !$("offline").hidden) {
     statsAt = Date.now();
-    await Promise.all([loadCache(), loadStats()]);
+    await Promise.all([loadCache(), loadStats(), showingApis && loadApis()]);
   }
   if ($("live").checked && !loading) await addNew();
 }

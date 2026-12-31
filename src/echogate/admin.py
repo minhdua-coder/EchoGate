@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, StrictBool
 from starlette.types import ASGIApp
 
 from .cache import Cache, Entry
+from .compare import api_of, compare, explain, group, one_api
 from .config import Config
 from .curl import NoCurl, build_curl
 from .llm import Call, OutputError, build_reply, check_output, editable, input_text, read_output
@@ -117,8 +118,70 @@ def admin_router(
         except CannotReplay as exc:
             blocked = str(exc)
         row["replay"] = {"blocked": blocked}
+        row["api"] = row["reason"] = None
+        if row["route"] is not None:
+            blob = row["route"] in blobs
+            row["api"] = api_of(row["path"], blob)
+            earlier = await anyio.to_thread.run_sync(same_api, logs, row, blob)
+            row |= {name: earlier[-1][name] for name in ("reason", "nearest", "changed")}
+        del row["parts"], row["salt"]
         row["llm"] = row.pop("llm_key") is not None
         return row
+
+    blobs = {name for name, route in config.routes.items() if route.azure_blob}
+
+    def same_api(logs: LogReader, row: dict[str, object], blob: bool) -> list[dict[str, object]]:
+        rows = logs.recent(route=row["route"], method=row["method"], until=row["id"])
+        rows = [each for each in rows if api_of(each["path"], blob) == row["api"]]
+        explain(rows)
+        return rows
+
+    @router.get("/apis")
+    async def list_apis(logs: Logs) -> dict[str, object]:
+        """Các lần gọi gần đây, gom theo API."""
+        items = await anyio.to_thread.run_sync(lambda: group(logs.recent(), blobs))
+        return {"items": items}
+
+    @router.get("/api")
+    async def one(
+        logs: Logs,
+        route: str,
+        method: str,
+        api: str,
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> dict[str, object]:
+        def work() -> dict[str, object] | None:
+            rows = logs.recent(route=route, method=method)
+            return one_api(rows, api, route in blobs, limit)
+
+        if (found := await anyio.to_thread.run_sync(work)) is None:
+            raise HTTPException(404, "Không có lần gọi nào gần đây tới API này.")
+        known = config.routes.get(route)
+        return found | {"special": known is not None and (known.llm or known.azure_blob)}
+
+    @router.get("/compare")
+    async def compare_logs(
+        logs: Logs,
+        a: Annotated[int, Query(ge=0, lt=2**63)],
+        b: Annotated[int, Query(ge=0, lt=2**63)],
+    ) -> dict[str, object]:
+        def work() -> dict[str, object] | None:
+            first, second = logs.get(a), logs.get(b)
+            if first is None or second is None:
+                return None
+            route = config.routes.get(second["route"])
+            shown = ("id", "started_at", "route", "method", "path", "query", "status", "error",
+                     "cache", "duration_ms", "response_bytes")  # fmt: skip
+            return {
+                "a": {name: first[name] for name in shown},
+                "b": {name: second[name] for name in shown},
+                "api": second["route"] and api_of(second["path"], second["route"] in blobs),
+                **compare(first, second, route),
+            }
+
+        if (found := await anyio.to_thread.run_sync(work)) is None:
+            raise HTTPException(404, "Không có dòng log này.")
+        return found
 
     async def original_of(row: dict[str, object]) -> Original:
         if recorder and (original := recorder.originals.get(row["id"])):

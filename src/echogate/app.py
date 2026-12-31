@@ -38,6 +38,7 @@ def create_app(config: Config) -> FastAPI:
                 if recorder is None:
                     yield
                     return
+                recorder.salt = cache.salt
                 recorder.open()
                 try:
                     yield

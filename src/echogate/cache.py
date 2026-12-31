@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -59,6 +60,8 @@ CREATE TABLE IF NOT EXISTS llm_inputs (
     model TEXT NOT NULL,
     body BLOB NOT NULL
 );
+-- Để dấu vân tay trong file log không dò ngược được ra khoá nếu chỉ có file log.
+CREATE TABLE IF NOT EXISTS salt (id INTEGER PRIMARY KEY CHECK (id = 1), value BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS llm_inputs_used_at ON llm_inputs (used_at);
 CREATE INDEX IF NOT EXISTS entries_expires_at ON entries (expires_at);
 CREATE INDEX IF NOT EXISTS entries_resource ON entries (resource);
@@ -85,10 +88,14 @@ def _hash(*parts: object) -> str:
     return hashlib.sha256(repr(parts).encode()).hexdigest()
 
 
-def request_key(route: Route, method: str, target: bytes, headers: RawHeaders, body: bytes) -> str:
+def kept_headers(route: Route, headers: RawHeaders) -> RawHeaders:
     if route.llm:
         headers = key_headers(headers)
-    kept = sorted((n.lower(), v) for n, v in headers if n.lower() not in NOT_IN_KEY)
+    return [(n.lower(), v) for n, v in headers if n.lower() not in NOT_IN_KEY]
+
+
+def request_key(route: Route, method: str, target: bytes, headers: RawHeaders, body: bytes) -> str:
+    kept = sorted(kept_headers(route, headers))
     digest = hashlib.sha256(body).hexdigest()
     return _hash(route.name, route.upstream, method, target, kept, digest)
 
@@ -105,31 +112,33 @@ def cache_control(value: str) -> dict[str, str]:
     return directives
 
 
-def lifetime(status: int, headers: httpx.Headers, ttl: float) -> float:
-    """Số giây được giữ phản hồi này, 0 nghĩa là không lưu. Upstream chỉ có thể rút ngắn `ttl`."""
+def lifetime(status: int, headers: httpx.Headers, ttl: float) -> tuple[float, str | None]:
+    """(số giây được giữ phản hồi này, lý do nếu không lưu). Upstream chỉ rút ngắn được `ttl`."""
     # Set-Cookie: lưu lại sẽ phát cùng một phiên đăng nhập cho nhiều người chưa đăng nhập.
-    if status != 200 or "set-cookie" in headers:
-        return 0
+    if status != 200:
+        return 0, "status"
+    if "set-cookie" in headers:
+        return 0, "set_cookie"
     # Phản hồi kết thúc bằng cách đóng kết nối thì không biết được là đủ hay bị đứt.
     if "content-length" not in headers and "transfer-encoding" not in headers:
-        return 0
+        return 0, "no_length"
     if headers.get("content-type", "").lower().startswith("text/event-stream"):
-        return 0
+        return 0, "event_stream"
     vary = {name.strip().lower().encode() for name in headers.get("vary", "").split(",")}
     if b"*" in vary or vary & NOT_IN_KEY:
-        return 0
+        return 0, "vary"
 
     control = cache_control(headers.get("cache-control", ""))
     if "no-store" in control or "no-cache" in control:
-        return 0
+        return 0, "forbidden"
     try:
         if "max-age" in control:
             ttl = min(ttl, int(control["max-age"]) - int(headers.get("age", 0)))
         elif "expires" in headers:
             ttl = min(ttl, parsedate_to_datetime(headers["expires"]).timestamp() - time.time())
     except (ValueError, OverflowError):
-        return 0  # RFC 9111: thời hạn không đọc được thì coi như đã hết hạn.
-    return max(ttl, 0)
+        ttl = 0  # RFC 9111: thời hạn không đọc được thì coi như đã hết hạn.
+    return (ttl, None) if ttl > 0 else (0, "no_time")
 
 
 class Cache:
@@ -162,6 +171,9 @@ class Cache:
         self._db.execute("PRAGMA synchronous = NORMAL")
         self._db.execute("PRAGMA secure_delete = ON")  # Mục đã xoá không còn đọc được từ file.
         self._db.executescript(_SCHEMA)
+        with self._db:
+            self._db.execute("INSERT OR IGNORE INTO salt VALUES (1, ?)", (secrets.token_bytes(32),))
+        self.salt: bytes = self._db.execute("SELECT value FROM salt").fetchone()[0]
         # File tạo từ bản chưa có LLM.
         if "edited" not in {row[1] for row in self._db.execute("PRAGMA table_info(entries)")}:
             self._db.execute("ALTER TABLE entries ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
@@ -185,8 +197,9 @@ class Cache:
 
     async def put(
         self, key: str, resource: str, headers: RawHeaders, body: bytes, ttl: float
-    ) -> None:
-        await self._run(lambda: self._put(key, resource, headers, body, ttl))
+    ) -> bool | None:
+        """False nếu không còn chỗ, None nếu SQLite lỗi."""
+        return await self._run(lambda: self._put(key, resource, headers, body, ttl))
 
     async def forget(self, resource: str) -> None:
         await self._run(lambda: self._delete("resource = ?", resource))

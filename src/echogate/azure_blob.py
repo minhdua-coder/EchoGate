@@ -40,10 +40,17 @@ def is_download(method: str, path: bytes, query: bytes) -> bool:
     return method == "GET" and blob_path(path) != "/" and not names & {"comp", "restype"}
 
 
+def kept_headers(headers: RawHeaders) -> RawHeaders:
+    return [(n.lower(), v) for n, v in key_headers(headers) if n.lower() not in _NOT_IN_KEY]
+
+
+def kept_parameters(query: bytes) -> list[bytes]:
+    return [part for name, part in _parameters(query) if name not in _SAS]
+
+
 def download_key(route: Route, path: bytes, query: bytes, headers: RawHeaders) -> str:
     """Header Range nằm trong khoá, vì SDK chia file lớn thành nhiều đoạn, tải riêng từng đoạn."""
-    kept = sorted((n.lower(), v) for n, v in key_headers(headers) if n.lower() not in _NOT_IN_KEY)
-    rest = sorted(part for name, part in _parameters(query) if name not in _SAS)
+    kept, rest = sorted(kept_headers(headers)), sorted(kept_parameters(query))
     parts = (route.name, route.upstream, unquote_to_bytes(path), rest, kept)
     return hashlib.sha256(repr(parts).encode()).hexdigest()
 

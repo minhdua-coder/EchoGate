@@ -58,6 +58,16 @@
   </div>
 
   <section id="log" aria-label="Log">
+    <div id="views" role="group" aria-label="Cách xem">
+      <button id="view-logs" type="button" aria-pressed="true">Từng lần gọi</button>
+      <button id="view-apis" type="button" aria-pressed="false">Gom theo API</button>
+    </div>
+    <div id="apis" hidden>
+      <p class="muted">Mở một API để xem vì sao từng lần không lấy từ cache và so sánh các lần gọi.</p>
+      <ol id="api-list" class="rows"></ol>
+      <p id="api-message" class="muted" role="status"></p>
+    </div>
+    <div id="log-view">
     <form id="filters" role="search">
       <input id="q" type="search" placeholder="Tìm trong đường dẫn, header, nội dung…" aria-label="Tìm log" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
       <select id="route" aria-label="Dịch vụ"><option value="">Mọi dịch vụ</option></select>
@@ -70,9 +80,10 @@
       <label><input id="failed" type="checkbox"> Chỉ lỗi</label>
       <label><input id="live" type="checkbox" checked> Tự cập nhật</label>
     </form>
-    <ol id="logs"></ol>
+    <ol id="logs" class="rows"></ol>
     <p id="message" class="muted" role="status"></p>
     <button id="more" type="button" hidden>Xem cũ hơn</button>
+    </div>
   </section>
 </main>
 
