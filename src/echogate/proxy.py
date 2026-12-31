@@ -7,9 +7,10 @@ from urllib.parse import unquote, unquote_to_bytes
 
 import anyio
 import httpx
+from starlette.datastructures import Headers
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from .azure_blob import blob_path, download_key, is_download, replayed
 from .cache import Cache, Entry, cache_control, lifetime, request_key, resource_key
@@ -19,6 +20,7 @@ from .headers import ORIGIN_ONLY, request_headers, response_headers
 from .llm import Call, StreamEnd, parse_call, plain_encoding, read_output, stored_headers
 from .masking import Masker
 from .recorder import Captured, Exchange, Recorder
+from .replay import SCOPE_KEY, Original, Replay, Upload
 from .tls import explain
 
 logger = logging.getLogger("echogate")
@@ -28,6 +30,8 @@ _CACHE_HEADER = b"x-echogate-cache"
 _NOT_REPLAYED = ORIGIN_ONLY | {b"age"}  # Bản lưu từ trước có thể còn ORIGIN_ONLY.
 _MAX_LLM_INPUT = 32 * 1024 * 1024  # Prompt có thể kèm ảnh, PDF.
 
+_DRAIN_SECONDS = 2
+
 Fail = Callable[[int, str, str], Awaitable[None]]
 
 
@@ -36,6 +40,10 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(
         {"error": {"code": code, "message": message}}, status, {"x-echogate-error": code}
     )
+
+
+def _has_body(headers: Headers) -> bool:
+    return "transfer-encoding" in headers or headers.get("content-length", "0") != "0"
 
 
 def _has_dot_segment(raw_path: bytes) -> bool:
@@ -105,9 +113,19 @@ class HttpProxy:
             request=Captured(limit, scope["headers"]),
             response=Captured(limit),
         )
+        replay: Replay | None = scope.get(SCOPE_KEY)
+        if replay:
+            exchange.replay_of, exchange.saved = replay.of, replay.saved
+        upload = Upload(_has_body(Headers(scope=scope)))
+        receive = self._watched(receive, upload, exchange.request)
 
         async def fail(status: int, code: str, message: str) -> None:
             exchange.status, exchange.error = status, code
+            # Lỗi trước khi đọc body: nhận nốt để log có đủ và thực hiện lại được.
+            with anyio.move_on_after(_DRAIN_SECONDS):
+                while self._recorder and upload.wanted:
+                    if (await receive())["type"] == "http.disconnect":
+                        break
             await _error(status, code, message)(scope, receive, send)
 
         try:
@@ -123,6 +141,10 @@ class HttpProxy:
         finally:
             exchange.duration_ms = (time.perf_counter() - started) * 1000
             if self._recorder:
+                if (body := upload.body) is not None:
+                    exchange.original = Original(
+                        scope["method"], raw_path, scope["query_string"], scope["headers"], body
+                    )
                 self._recorder.record(exchange)
             # Không ghi query string vì có thể chứa token.
             logger.info(
@@ -151,7 +173,7 @@ class HttpProxy:
         if query := scope["query_string"]:
             target += b"?" + query
         headers = request_headers(scope["headers"])
-        body = self._request_body(request, exchange.request)
+        body = request.stream() if _has_body(request.headers) else None
 
         key = call = download = None
         control = cache_control(request.headers.get("cache-control", ""))
@@ -184,7 +206,8 @@ class HttpProxy:
                     exchange.llm_key = key
                     await self._cache.remember_input(key, call)
         if key and not (
-            "no-cache" in control
+            exchange.replay_of is not None  # Bấm thực hiện lại là để có kết quả mới.
+            or "no-cache" in control
             or control.get("max-age") == "0"
             or "no-cache" in request.headers.get("pragma", "").lower()
         ):
@@ -369,16 +392,12 @@ class HttpProxy:
         await response(scope, receive, send)
 
     @staticmethod
-    def _request_body(request: Request, captured: Captured) -> AsyncIterator[bytes] | None:
-        if (
-            "transfer-encoding" not in request.headers
-            and request.headers.get("content-length", "0") == "0"
-        ):
-            return None
+    def _watched(receive: Receive, upload: Upload, captured: Captured) -> Receive:
+        async def watched() -> Message:
+            message = await receive()
+            upload.add(message)
+            if message["type"] == "http.request":
+                captured.add(message.get("body", b""))
+            return message
 
-        async def body() -> AsyncIterator[bytes]:
-            async for chunk in request.stream():
-                captured.add(chunk)
-                yield chunk
-
-        return body()
+        return watched

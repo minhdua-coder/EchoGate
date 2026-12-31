@@ -309,6 +309,7 @@ function row(log) {
     el("span", { className: "path" },
       el("b", { textContent: log.method }), ` ${target(log)}`),
     el("span", { className: "meta" }, status,
+      ...(log.replay_of ? [el("span", { textContent: `thực hiện lại ${log.replay_of}`, className: "tag" })] : []),
       ...(log.llm ? [el("span", { textContent: "LLM", className: "tag" })] : []),
       el("span", { textContent: CACHE[log.cache], className: log.cache === "hit" ? "hit" : "" }),
       el("span", { textContent: ms(log.duration_ms) }),
@@ -610,6 +611,56 @@ function curlSection({ notes, cmd, bash }) {
       el("pre", { textContent: cmd.command })));
 }
 
+/** Đổi sang log khác mà không thêm bước lùi, để nút Đóng vẫn về danh sách. */
+const switchTo = (id) => location.replace(`#${id}`);
+
+function replaySection(log) {
+  // Trang trên GitHub Pages có thể mới hơn cổng đang chạy.
+  if (!log.replay) {
+    return el("p", { className: "muted", textContent: "Cập nhật và chạy lại cổng để dùng nút Thực hiện lại." });
+  }
+  const from = log.replay_of
+    ? [action(`Xem log gốc ${log.replay_of}`, async () => switchTo(log.replay_of))] : [];
+  if (log.replay.blocked) {
+    return el("section", { id: "replay" },
+      el("h3", { textContent: "Thực hiện lại" }),
+      el("p", { className: "muted", textContent: log.replay.blocked }),
+      ...(from.length ? [el("div", { className: "actions" }, ...from)] : []));
+  }
+  // Request có thể ghi dữ liệu thì hỏi lại một lần.
+  const risky = !log.llm && !["GET", "HEAD", "OPTIONS"].includes(log.method);
+  const label = "Thực hiện lại";
+  let armed;
+  const disarm = () => {
+    clearTimeout(armed);
+    armed = undefined;
+    button.textContent = label;
+  };
+  const button = action(label, async () => {
+    if (risky && !armed) {
+      button.textContent = `Bấm lại để gửi ${log.method}`;
+      armed = setTimeout(disarm, 4000);
+      return;
+    }
+    disarm();
+    button.textContent = "Đang gọi…";
+    try {
+      const { id } = await api(`logs/${log.id}/replay`, { method: "PUT" });
+      // Người dùng đã chuyển sang chỗ khác thì chỉ báo, không kéo họ về.
+      if (button.isConnected && $("detail").open) switchTo(id);
+      toast(`Đã thực hiện lại, kết quả ở log ${id}`);
+    } finally {
+      button.textContent = label;
+    }
+  }, "primary");
+  return el("section", { id: "replay" },
+    el("h3", { textContent: label }),
+    el("p", { className: "muted", textContent:
+      "Gửi lại đúng request này tới dịch vụ, không lấy từ cache. Kết quả thành một dòng log mới."
+      + (risky ? ` ${log.method} có thể ghi hoặc xoá dữ liệu thêm lần nữa.` : "") }),
+    el("div", { className: "actions" }, button, ...from));
+}
+
 let opened = 0;
 let openedHere = false; // Mở bằng cách bấm trong danh sách, nên lùi một bước là về danh sách.
 async function openFromHash() {
@@ -641,6 +692,7 @@ async function openFromHash() {
       el("p", { className: "path" }, ...highlighted(`${log.method} ${target(log)}`)),
       el("p", { className: isBad(log) ? "bad" : "muted", textContent: line }),
       el("p", { className: "muted", textContent: when })),
+    replaySection(log),
     ...llm,
     curl,
     ...parts(log).map(([title, { text, note }]) => {

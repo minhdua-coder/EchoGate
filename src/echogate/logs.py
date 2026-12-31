@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 _SUMMARY = "id, started_at, route, method, path, query, status, error, cache, ttfb_ms, duration_ms"
-_SUMMARY += ", llm_key IS NOT NULL AS llm"
+_SUMMARY += ", llm_key IS NOT NULL AS llm, replay_of"
 _FAILED = "(error IS NOT NULL OR status IS NULL OR status >= 400)"
 
 # Tìm lần lượt từng cụm dòng, dừng khi hết giờ và trả về chỗ đã tìm tới. Nhờ vậy file log lớn

@@ -52,13 +52,24 @@ https_port = 8443
 - **Request cổng gửi tới dịch vụ**: địa chỉ đầy đủ và header thật, ghi lại đúng lúc gửi.
 - **Copy** cả dòng log, hoặc riêng từng header, body.
 - **Copy curl** của request như cổng đã gửi tới dịch vụ, với địa chỉ thật thay cho `127.0.0.1`. Có bản cho Command Prompt và bản cho bash, không có bản cho PowerShell. Khoá không được lưu trong log nên phải tự điền vào chỗ `THAY_KHOA_VAO_DAY`. Body quá dài so với giới hạn 8191 ký tự của Command Prompt thì trang cho tải thành file để lệnh đọc từ thư mục Downloads.
+- **Thực hiện lại** một request: cổng gửi lại đúng request đó tới dịch vụ, không lấy từ cache, và ghi thành dòng log mới. Xem [bên dưới](#thực-hiện-lại-request).
 - **Bật tắt cache** cho tất cả hoặc từng dịch vụ, và xoá cache. Giống lệnh ở phần Cache, trạng thái bật tắt trở về theo cấu hình khi khởi động lại.
 - **Copy input và sửa output của LLM**, xem phần LLM.
 - **Số liệu 24 giờ qua:** số request, tỉ lệ trúng cache, độ trễ trung vị của dịch vụ và của cache.
 
 Log hiển thị là bản đã che, trừ input gốc của LLM. Trang chỉ mở được bằng `localhost`, địa chỉ IP hoặc đúng `host` trong cấu hình; tên miền khác bị từ chối để trang web lạ không đọc được log.
 
-API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `before`, `after`, `limit`), `GET /_echogate/logs/<id>`, `GET /_echogate/logs/<id>/curl`, `GET`, `PUT` và `DELETE /_echogate/logs/<id>/llm`, `GET /_echogate/stats`.
+API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `before`, `after`, `limit`), `GET /_echogate/logs/<id>`, `GET /_echogate/logs/<id>/curl`, `PUT /_echogate/logs/<id>/replay`, `GET`, `PUT` và `DELETE /_echogate/logs/<id>/llm`, `GET /_echogate/stats`.
+
+### Thực hiện lại request
+
+- Khoá trong log đã bị che, nên cổng giữ request gốc của các lượt gần đây **trong bộ nhớ**, tổng cộng tối đa 64 MB, không ghi xuống ổ đĩa. Tắt cổng là mất.
+- Sau khi khởi động lại, dòng log cũ chỉ thực hiện lại được nếu không có khoá và log giữ đủ body. Khi đó JSON được gửi lại đúng giá trị nhưng khoảng trắng có thể khác. Không được thì trang nói rõ lý do, hãy gọi lại một lần từ ứng dụng.
+- Body lớn hơn 8 MB không thực hiện lại được.
+- Khoá, token hoặc SAS đã hết hạn thì dịch vụ sẽ từ chối như khi ứng dụng tự gửi lại.
+- Kết quả mới thay bản trong cache nếu route đang bật cache, trừ output LLM bạn đã sửa.
+- `POST`, `PUT`, `PATCH`, `DELETE` phải bấm hai lần, vì có thể ghi dữ liệu thêm lần nữa. Lời gọi LLM thì không, nhưng vẫn tính phí.
+- Stream không kết thúc sẽ bị ngắt sau 10 phút.
 
 ## Giao diện trên GitHub Pages
 
@@ -112,6 +123,7 @@ sqlite3 echogate.db "SELECT request_body, response_body FROM exchanges WHERE id 
 - `error` là mã ở bảng trên, hoặc `client_disconnected`, `internal_error`. `upstream_disconnected` còn dùng khi đứt giữa lúc trả lời.
 - `request_body_state` và `response_body_state`: `full`, `empty`, `truncated` (chỉ có phần đầu, theo `max_body_bytes`), `binary` (không phải văn bản, không lưu nội dung), `encoded` (nén kiểu không đọc được như `br`, `zstd`, không lưu nội dung).
 - `sent_url`, `sent_headers` là địa chỉ và header cổng gửi tới dịch vụ (hoặc định gửi, nếu lỗi khi kết nối), còn `path`, `query`, `request_headers` là những gì ứng dụng gửi tới cổng. Body hai bên giống hệt nhau. Để trống khi trả từ cache, gọi qua LiteLLM hoặc dòng log có từ bản cũ.
+- `replay_of` là id của dòng log được thực hiện lại, để trống khi do ứng dụng gọi.
 - `started_at` là giờ UTC.
 
 Trước khi ghi, cổng thay bằng `***`:
@@ -245,6 +257,7 @@ uv run ruff check
 - `llm.py`: đọc input, output và dựng lại phản hồi của LLM
 - `litellm_route.py`: route `upstream = "litellm"`
 - `logs.py`: tìm và đọc log
+- `replay.py`: giữ request gốc trong bộ nhớ và gửi lại
 - `curl.py`: dựng lệnh curl từ một dòng log
 - `admin.py`: API dưới `/_echogate`
 - `remote_ui.py`: cho giao diện trên GitHub Pages gọi API

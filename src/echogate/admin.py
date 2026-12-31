@@ -10,13 +10,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field, StrictBool
+from starlette.types import ASGIApp
 
 from .cache import Cache, Entry
 from .config import Config
 from .curl import NoCurl, build_curl
 from .llm import Call, OutputError, build_reply, check_output, editable, input_text, read_output
 from .logs import LogReader
+from .recorder import Recorder
 from .remote_ui import RemoteUI
+from .replay import CannotReplay, Original, from_log, run
 
 _UI = next(
     folder
@@ -50,7 +53,13 @@ class NewOutput(BaseModel):
     ttl: Annotated[float, Field(gt=0, le=10 * 365 * 24 * 3600)] | None  # None: không hết hạn
 
 
-def admin_router(config: Config, cache: Cache, remote_ui: RemoteUI | None) -> APIRouter:
+def admin_router(
+    config: Config,
+    cache: Cache,
+    remote_ui: RemoteUI | None,
+    proxy: ASGIApp,
+    recorder: Recorder | None,
+) -> APIRouter:
     logs = LogReader(config.log.path) if config.log.enabled else None
 
     def check_host(request: Request, response: Response) -> None:
@@ -102,8 +111,37 @@ def admin_router(config: Config, cache: Cache, remote_ui: RemoteUI | None) -> AP
     ) -> dict[str, object]:
         if (row := await anyio.to_thread.run_sync(logs.get, id)) is None:
             raise HTTPException(404, "Không có dòng log này.")
+        blocked = None
+        try:
+            await original_of(row)
+        except CannotReplay as exc:
+            blocked = str(exc)
+        row["replay"] = {"blocked": blocked}
         row["llm"] = row.pop("llm_key") is not None
         return row
+
+    async def original_of(row: dict[str, object]) -> Original:
+        if recorder and (original := recorder.originals.get(row["id"])):
+            return original
+        call = None
+        if row["llm_key"] is not None:
+            call, _ = await cache.llm_call(row["llm_key"])
+        return from_log(row, call.body if call else None)
+
+    @router.put("/logs/{id}/replay")
+    async def replay(
+        logs: Logs, id: Annotated[int, PathParam(ge=0, lt=2**63)]
+    ) -> dict[str, object]:
+        """Gửi lại request này qua cổng, không lấy từ cache. Trả về khi đã có kết quả."""
+        if (row := await anyio.to_thread.run_sync(logs.get, id)) is None:
+            raise HTTPException(404, "Không có dòng log này.")
+        try:
+            original = await original_of(row)
+        except CannotReplay as exc:
+            raise HTTPException(409, str(exc)) from None
+        if (new_id := await run(proxy, original, id)) is None:
+            raise HTTPException(500, "Đã thực hiện lại nhưng không ghi được log.")
+        return {"id": new_id}
 
     async def llm_log(
         logs: Logs, id: Annotated[int, PathParam(ge=0, lt=2**63)]

@@ -58,6 +58,7 @@ def create_app(config: Config) -> FastAPI:
     remote_ui = RemoteUI(config.ui_url) if config.ui_url else None
     if remote_ui:
         app.add_middleware(RemoteUIAccess, ui=remote_ui)
-    app.include_router(admin_router(config, cache, remote_ui))
-    app.mount("/", HttpProxy(config.routes, client, cache, recorder))
+    proxy = HttpProxy(config.routes, client, cache, recorder)
+    app.include_router(admin_router(config, cache, remote_ui, proxy, recorder))
+    app.mount("/", proxy)
     return app

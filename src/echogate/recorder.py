@@ -11,12 +11,14 @@ import queue
 import sqlite3
 import threading
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from .config import LogConfig
 from .headers import RawHeaders
 from .masking import Masker
+from .replay import Original, Originals
 
 logger = logging.getLogger("echogate")
 
@@ -43,7 +45,8 @@ CREATE TABLE IF NOT EXISTS exchanges (
     response_bytes INTEGER NOT NULL,
     llm_key TEXT,                       -- khoá cache của lần gọi LLM, NULL nếu không sửa được
     sent_url TEXT,                      -- địa chỉ cổng đã gọi, NULL nếu không gửi đi
-    sent_headers TEXT                   -- header cổng đã gửi; body thì giống hệt request_body
+    sent_headers TEXT,                  -- header cổng đã gửi; body thì giống hệt request_body
+    replay_of INTEGER                   -- id dòng log được thực hiện lại, NULL nếu do ứng dụng gọi
 );
 CREATE INDEX IF NOT EXISTS exchanges_started_at ON exchanges (started_at);
 """
@@ -87,6 +90,9 @@ class Exchange:
     duration_ms: float = field(default=0.0)
     llm_key: str | None = None
     sent: tuple[str, RawHeaders] | None = None  # Địa chỉ và header đã gửi tới dịch vụ.
+    original: Original | None = None  # Chưa che, chỉ được giữ trong bộ nhớ.
+    replay_of: int | None = None
+    saved: Callable[[int | None], None] | None = None  # Nhận id dòng log, None nếu không ghi được.
 
 
 def _decompress(data: bytes, limit: int) -> tuple[bytes, bool]:
@@ -138,6 +144,7 @@ def render_body(body: Captured, limit: int, masker: Masker) -> tuple[str | None,
 class Recorder:
     def __init__(self, config: LogConfig) -> None:
         self.max_body_bytes = config.max_body_bytes
+        self.originals = Originals()
         self._path = config.path
         self._masker = Masker(config.mask)
         self._queue: queue.SimpleQueue[Exchange | None] = queue.SimpleQueue()
@@ -154,9 +161,10 @@ class Recorder:
         self._db.executescript(_SCHEMA)
         # File tạo từ bản cũ hơn.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(exchanges)")}
-        for name in ("llm_key", "sent_url", "sent_headers"):
+        added = {"llm_key": "TEXT", "sent_url": "TEXT", "sent_headers": "TEXT"}
+        for name, kind in {**added, "replay_of": "INTEGER"}.items():
             if name not in columns:
-                self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {name} TEXT")
+                self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {name} {kind}")
         self._thread = threading.Thread(target=self._run, name="echogate-log", daemon=True)
         self._thread.start()
 
@@ -166,17 +174,25 @@ class Recorder:
         self._db.close()
 
     def record(self, exchange: Exchange) -> None:
-        size = self._cost(exchange)
         with self._lock:
-            if self._pending + size > _MAX_PENDING_BYTES:
+            # Ghi không kịp thì bỏ bản để thực hiện lại trước, rồi mới tới dòng log.
+            if self._pending + self._cost(exchange) > _MAX_PENDING_BYTES // 2:
+                exchange.original = None
+            size = self._cost(exchange)
+            kept = self._pending + size <= _MAX_PENDING_BYTES
+            if kept:
+                self._pending += size
+            else:
                 self._dropped += 1
-                return
-            self._pending += size
-        self._queue.put(exchange)
+        if kept:
+            self._queue.put(exchange)
+        elif exchange.saved:
+            exchange.saved(None)
 
     @staticmethod
     def _cost(exchange: Exchange) -> int:
-        return len(exchange.request.data) + len(exchange.response.data) + _ROW_OVERHEAD
+        original = exchange.original.size if exchange.original else 0
+        return original + len(exchange.request.data) + len(exchange.response.data) + _ROW_OVERHEAD
 
     def _run(self) -> None:
         stopping = False
@@ -193,6 +209,7 @@ class Recorder:
                 self._write(exchanges)
             except sqlite3.Error as exc:
                 logger.error("không ghi được %d dòng log: %s", len(exchanges), exc)
+                self._announce(exchanges, {})
             with self._lock:
                 self._pending -= sum(map(self._cost, exchanges))
                 dropped, self._dropped = self._dropped, 0
@@ -201,17 +218,28 @@ class Recorder:
 
     def _write(self, exchanges: list[Exchange]) -> None:
         rows = []
-        for exchange in exchanges:
+        for index, exchange in enumerate(exchanges):
             try:
-                rows.append(self._row(exchange))
+                rows.append((index, self._row(exchange)))
             except Exception as exc:
                 # Không in nội dung lỗi: có thể kèm dữ liệu chưa che.
                 logger.error("bỏ một dòng log vì không xử lý được (%s)", type(exc).__name__)
+        ids: dict[int, int] = {}
         if rows:
-            names = ", ".join(rows[0])
-            values = ", ".join(f":{name}" for name in rows[0])
+            names = ", ".join(rows[0][1])
+            values = ", ".join(f":{name}" for name in rows[0][1])
+            sql = f"INSERT INTO exchanges ({names}) VALUES ({values})"
             with self._db:
-                self._db.executemany(f"INSERT INTO exchanges ({names}) VALUES ({values})", rows)
+                for index, row in rows:
+                    ids[index] = self._db.execute(sql, row).lastrowid
+        self._announce(exchanges, ids)
+
+    def _announce(self, exchanges: list[Exchange], ids: dict[int, int]) -> None:
+        for index, exchange in enumerate(exchanges):
+            if (id := ids.get(index)) is not None:
+                self.originals.put(id, exchange.original)
+            if exchange.saved:
+                exchange.saved(id)
 
     def _row(self, exchange: Exchange) -> dict[str, object]:
         started = datetime.fromtimestamp(exchange.started_at, UTC)
@@ -229,6 +257,7 @@ class Recorder:
             "llm_key": exchange.llm_key,
             "sent_url": None,
             "sent_headers": None,
+            "replay_of": exchange.replay_of,
         }
         if exchange.sent:
             url, headers = exchange.sent
