@@ -30,8 +30,9 @@ jobs:
         # không chạy lẫn HTML mới với JavaScript cũ.
         run: |
           node --check ui/app.js
-          sed -i "s/\"style\.css\"/\"style.css?v=$GITHUB_SHA\"/; s/\"app\.js\"/\"app.js?v=$GITHUB_SHA\"/" ui/index.html
-          test "$(grep -c "?v=$GITHUB_SHA" ui/index.html)" = 2
+          node --check ui/dashboard.js
+          sed -i "s/\"style\.css\"/\"style.css?v=$GITHUB_SHA\"/; s/\"app\.js\"/\"app.js?v=$GITHUB_SHA\"/; s/\"dashboard\.js\"/\"dashboard.js?v=$GITHUB_SHA\"/" ui/index.html
+          test "$(grep -c "?v=$GITHUB_SHA" ui/index.html)" = 3
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

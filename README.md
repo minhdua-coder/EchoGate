@@ -55,11 +55,25 @@ https_port = 8443
 - **Thực hiện lại** một request: cổng gửi lại đúng request đó tới dịch vụ, không lấy từ cache, và ghi thành dòng log mới. Xem [bên dưới](#thực-hiện-lại-request).
 - **Bật tắt cache** cho tất cả hoặc từng dịch vụ, và xoá cache. Giống lệnh ở phần Cache, trạng thái bật tắt trở về theo cấu hình khi khởi động lại.
 - **Copy input và sửa output của LLM**, xem phần LLM.
+- **Dashboard:** số lần gọi, tỉ lệ lấy từ cache và thời gian xử lý theo khoảng thời gian tự chọn, xem [bên dưới](#dashboard).
 - **Số liệu 24 giờ qua:** số request, tỉ lệ trúng cache, độ trễ trung vị của dịch vụ và của cache.
 
 Log hiển thị là bản đã che, trừ input gốc của LLM. Trang chỉ mở được bằng `localhost`, địa chỉ IP hoặc đúng `host` trong cấu hình; tên miền khác bị từ chối để trang web lạ không đọc được log.
 
-API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `before`, `after`, `limit`), `GET /_echogate/logs/<id>`, `GET /_echogate/logs/<id>/curl`, `PUT /_echogate/logs/<id>/replay`, `GET`, `PUT` và `DELETE /_echogate/logs/<id>/llm`, `GET /_echogate/stats`.
+API đứng sau trang: `GET /_echogate/logs` (`q`, `route`, `cache`, `failed`, `before`, `after`, `limit`), `GET /_echogate/logs/<id>`, `GET /_echogate/logs/<id>/curl`, `PUT /_echogate/logs/<id>/replay`, `GET`, `PUT` và `DELETE /_echogate/logs/<id>/llm`, `GET /_echogate/stats`, `GET /_echogate/usage` (`since`, `until`, `route`, `method`, `api`, `offset`).
+
+### Dashboard
+
+Bấm *Dashboard* trong trang web, chọn khoảng thời gian (có sẵn từ 1 giờ tới toàn bộ log, hoặc tự chọn giờ bắt đầu và kết thúc). Bảng cuối trang liệt kê từng dịch vụ; bấm một dịch vụ để xem từng API, bấm một API để xem riêng nó. Mọi số trên trang theo đúng khoảng và phạm vi đang chọn.
+
+| Số | Nghĩa |
+| --- | --- |
+| Lấy từ cache | Số lần `hit` trên **mọi** lần gọi, kể cả `bypass`. Ô *Trúng cache* ở trang log chỉ tính trên `hit` và `miss` nên có thể cao hơn |
+| Trung vị, P95 | Thời gian xử lý của những lần dịch vụ có trả lời, không tính lần lấy từ cache. 95% lần gọi nhanh hơn P95 |
+| Tổng chờ | Cộng thời gian mọi lần không lấy từ cache, kể cả lần chờ rồi báo lỗi. Sắp xếp theo cột này để thấy chỗ đáng tối ưu nhất |
+| Cache đỡ được | Ước tính: số lần từ cache nhân với chênh lệch trung vị giữa gọi dịch vụ và lấy từ cache, tính riêng từng API |
+
+Lần bấm *Thực hiện lại* cũng được tính. Số liệu lấy từ file log, nên xoá log là mất.
 
 ### Thực hiện lại request
 
@@ -269,6 +283,7 @@ uv run ruff check
 - `llm.py`: đọc input, output và dựng lại phản hồi của LLM
 - `litellm_route.py`: route `upstream = "litellm"`
 - `logs.py`: tìm và đọc log
+- `usage.py`: số liệu cho dashboard
 - `compare.py`: gom log theo API, tìm lý do không trúng cache, so sánh hai lần gọi
 - `replay.py`: giữ request gốc trong bộ nhớ và gửi lại
 - `curl.py`: dựng lệnh curl từ một dòng log

@@ -11,6 +11,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230f766e'/%3E%3Cpath d='M4 8h8M9 5l3 3-3 3' stroke='white' stroke-width='1.6' fill='none'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
+<script src="dashboard.js" defer></script>
 </head>
 <body>
 <header>
@@ -61,6 +62,61 @@
     <div id="views" role="group" aria-label="Cách xem">
       <button id="view-logs" type="button" aria-pressed="true">Từng lần gọi</button>
       <button id="view-apis" type="button" aria-pressed="false">Gom theo API</button>
+      <button id="view-dashboard" type="button" aria-pressed="false">Dashboard</button>
+    </div>
+    <div id="dashboard" hidden>
+      <form id="u-filters">
+        <select id="u-range" aria-label="Khoảng thời gian">
+          <option value="1">1 giờ qua</option>
+          <option value="today">Hôm nay</option>
+          <option value="24" selected>24 giờ qua</option>
+          <option value="168">7 ngày qua</option>
+          <option value="720">30 ngày qua</option>
+          <option value="all">Từ trước tới nay</option>
+          <option value="custom">Tự chọn…</option>
+        </select>
+        <select id="u-route" aria-label="Dịch vụ"><option value="">Mọi dịch vụ</option></select>
+        <span id="u-custom" hidden>
+          <label>Từ <input id="u-since" type="datetime-local"></label>
+          <label>Đến <input id="u-until" type="datetime-local"></label>
+        </span>
+      </form>
+      <p id="u-message" class="muted" role="status"></p>
+      <div id="u-body" hidden>
+        <div id="u-path" hidden></div>
+        <div id="u-data">
+          <dl id="u-tiles" class="card">
+            <div><dt>Số lần gọi</dt><dd id="u-calls"></dd><dd id="u-calls-note" class="muted"></dd></div>
+            <div><dt>Lấy từ cache</dt><dd id="u-hits"></dd><dd id="u-hits-note" class="muted"></dd></div>
+            <div><dt>Dịch vụ xử lý (trung vị)</dt><dd id="u-time"></dd><dd id="u-time-note" class="muted"></dd></div>
+            <div><dt>Cache đỡ phải chờ</dt><dd id="u-saved"></dd><dd id="u-saved-note" class="muted"></dd></div>
+          </dl>
+          <section class="card">
+            <h2>Số lần gọi theo thời gian</h2>
+            <ul id="u-legend" class="legend"></ul>
+            <div id="u-calls-chart" class="chart" data-name="Biểu đồ số lần gọi theo thời gian, số liệu có trong bảng bên dưới"></div>
+          </section>
+          <section class="card">
+            <h2>Thời gian xử lý của dịch vụ</h2>
+            <ul class="legend">
+              <li><i class="key line median"></i>Trung vị</li>
+              <li><i class="key line p95"></i>P95: 95% lần gọi nhanh hơn mức này</li>
+            </ul>
+            <div id="u-time-chart" class="chart" data-name="Biểu đồ thời gian xử lý, số liệu có trong bảng bên dưới"></div>
+            <details>
+              <summary>Xem hai biểu đồ dạng bảng</summary>
+              <div class="wide"><table id="u-columns"></table></div>
+            </details>
+          </section>
+          <section id="u-table" class="card">
+            <h2 id="u-rows-title"></h2>
+            <p class="muted">Bấm vào tên để xem riêng, bấm tiêu đề cột để sắp xếp.</p>
+            <div class="wide"><table id="u-rows"></table></div>
+            <p id="u-more" class="muted"></p>
+          </section>
+          <p class="muted">Thời gian xử lý không tính lần lấy từ cache. “Tổng chờ” cộng mọi lần không lấy từ cache. “Cache đỡ được” là ước tính: số lần từ cache nhân với chênh lệch trung vị của từng API.</p>
+        </div>
+      </div>
     </div>
     <div id="apis" hidden>
       <p class="muted">Mở một API để xem vì sao từng lần không lấy từ cache và so sánh các lần gọi.</p>

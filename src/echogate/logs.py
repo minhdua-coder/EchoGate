@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote
 
+from .usage import Call
+
 _SUMMARY = "id, started_at, route, method, path, query, status, error, cache, ttfb_ms, duration_ms"
 _SUMMARY += ", llm_key IS NOT NULL AS llm, replay_of"
 _SUMMARY += ", (SELECT why FROM cache_notes WHERE cache_notes.id = exchanges.id) AS why"
@@ -130,6 +132,27 @@ class LogReader:
                 {"route": route, "method": method, "until": until, "recent": _RECENT},
             ).fetchall()
         return [{**row, "parts": row["parts"] and json.loads(row["parts"])} for row in rows]
+
+    def first_at(self) -> datetime | None:
+        with self._connect() as db:
+            found = db.execute("SELECT min(started_at) FROM exchanges").fetchone()[0]
+        return found and datetime.fromisoformat(found)
+
+    def calls(self, since: datetime, until: datetime, route: str | None = None) -> list[Call]:
+        """Mọi lần gọi trong khoảng `since <= giờ gọi < until`, chỉ các cột nằm trước body."""
+        where = "started_at >= :since AND started_at < :until"
+        if route is not None:
+            where += " AND route = :route"
+        since, until = (
+            at.astimezone(UTC).isoformat(timespec="milliseconds") for at in (since, until)
+        )
+        with self._connect() as db:
+            db.row_factory = None
+            return db.execute(
+                "SELECT started_at, route, method, path, cache, ttfb_ms, duration_ms,"
+                f" {_FAILED} FROM exchanges WHERE {where}",
+                {"since": since, "until": until, "route": route},
+            ).fetchall()
 
     def stats(self, hours: int = 24) -> dict[str, object]:
         since = (datetime.now(UTC) - timedelta(hours=hours)).isoformat(timespec="milliseconds")

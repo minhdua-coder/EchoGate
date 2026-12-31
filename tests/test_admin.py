@@ -115,7 +115,9 @@ def test_page_and_its_files(gate, settled):
     page = gate.get("/_echogate/")
     assert page.headers["content-type"].startswith("text/html")
     assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
-    assert gate.get("/_echogate/app.js").headers["content-type"].startswith("text/javascript")
+    for name in ("app.js", "dashboard.js"):
+        found = gate.get(f"/_echogate/{name}").headers["content-type"]
+        assert found.startswith("text/javascript")
     assert gate.get("/_echogate/style.css").headers["content-type"].startswith("text/css")
     assert gate.get("/_echogate").headers["location"] == "/_echogate/"
     # Xem log không được sinh thêm log.

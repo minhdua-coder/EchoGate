@@ -738,7 +738,6 @@ const compareHash = (a, b) => `so/${a}/${b}`;
 const old = (error) => /^(Not Found|Cổng trả lỗi 404\.)$/.test(error.message)
   ? Object.assign(new Error("Cập nhật và chạy lại cổng để dùng phần này."), { shown: true }) : error;
 
-let showingApis = false;
 async function loadApis() {
   let items;
   try {
@@ -764,16 +763,20 @@ async function loadApis() {
   }));
 }
 
-function showView(apis) {
-  showingApis = apis;
-  $("apis").hidden = !apis;
-  $("log-view").hidden = apis;
-  $("view-apis").setAttribute("aria-pressed", apis);
-  $("view-logs").setAttribute("aria-pressed", !apis);
-  if (apis) loadApis();
+const VIEWS = { logs: "log-view", apis: "apis", dashboard: "dashboard" };
+let showing = "logs";
+function showView(name) {
+  showing = name;
+  for (const [each, id] of Object.entries(VIEWS)) {
+    $(id).hidden = each !== name;
+    $(`view-${each}`).setAttribute("aria-pressed", each === name);
+  }
+  // Dashboard có số liệu theo khoảng thời gian riêng, để cả hai thì dễ nhầm.
+  $("main").classList.toggle("no-stats", name === "dashboard");
+  if (name === "apis") loadApis();
+  if (name === "dashboard") loadDashboard();
 }
-$("view-apis").onclick = () => showView(true);
-$("view-logs").onclick = () => showView(false);
+for (const name of Object.keys(VIEWS)) $(`view-${name}`).onclick = () => showView(name);
 
 function adviceFor(found) {
   const main = found.reasons.find(({ code }) => code !== "first");
@@ -1034,7 +1037,8 @@ async function refresh() {
   if (document.hidden) return;
   if (Date.now() - statsAt > STATS_MS || !$("offline").hidden) {
     statsAt = Date.now();
-    await Promise.all([loadCache(), loadStats(), showingApis && loadApis()]);
+    await Promise.all([loadCache(), loadStats(), showing === "apis" && loadApis(),
+      showing === "dashboard" && refreshDashboard()]);
   }
   if ($("live").checked && !loading) await addNew();
 }

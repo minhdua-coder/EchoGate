@@ -1,6 +1,7 @@
 """Trang web xem log, bật tắt cache, và các API đứng sau nó, dưới /_echogate."""
 
 import ipaddress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -9,7 +10,7 @@ import anyio.to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, RedirectResponse
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool
 from starlette.types import ASGIApp
 
 from .cache import Cache, Entry
@@ -21,6 +22,7 @@ from .logs import LogReader
 from .recorder import Recorder
 from .remote_ui import RemoteUI
 from .replay import CannotReplay, Original, from_log, run
+from .usage import usage
 
 _UI = next(
     folder
@@ -32,6 +34,7 @@ _UI = next(
 _FILES = {
     "": ("index.html", "text/html"),
     "app.js": ("app.js", "text/javascript"),
+    "dashboard.js": ("dashboard.js", "text/javascript"),
     "style.css": ("style.css", "text/css"),
 }
 _UI_HEADERS = {
@@ -282,6 +285,32 @@ def admin_router(
     @router.get("/stats")
     async def stats(logs: Logs) -> dict[str, object]:
         return await anyio.to_thread.run_sync(logs.stats)
+
+    @router.get("/usage")
+    async def usage_over_time(
+        logs: Logs,
+        since: AwareDatetime | None = None,
+        until: AwareDatetime | None = None,
+        route: str | None = None,
+        method: str | None = None,
+        api: str | None = None,
+        offset: Annotated[int, Query(ge=-86400, le=86400)] = 0,
+    ) -> dict[str, object]:
+        """Số liệu cho dashboard. Không có `since` thì tính từ dòng log đầu tiên."""
+        if api is not None and (route is None or method is None):
+            raise HTTPException(422, "Cần cả dịch vụ và method của API.")
+
+        def work() -> dict[str, object]:
+            end = until or datetime.now(UTC)
+            start = since or logs.first_at() or end - timedelta(hours=1)
+            if start >= end:
+                raise HTTPException(422, "Giờ bắt đầu phải trước giờ kết thúc.")
+            return usage(
+                logs.calls(start, end, route), blobs, since=start, until=end,
+                by_api=route is not None, method=method, api=api, offset=offset,
+            )  # fmt: skip
+
+        return await anyio.to_thread.run_sync(work)
 
     # Chỉ dùng PUT và DELETE để đổi trạng thái: trang web lạ mở trong trình duyệt không gửi được
     # hai method này tới cổng nếu không được CORS cho phép.
